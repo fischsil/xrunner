@@ -1,0 +1,99 @@
+# xrunner
+
+xrunner runs GitHub Actions jobs in ephemeral macOS VMs on an Apple silicon Mac.
+Each job gets a new VM. xrunner destroys the VM after the job.
+
+The idea comes from [Graftery](https://github.com/diranged/graftery). The code is new.
+The scale set client follows the protocol of [actions/scaleset](https://github.com/actions/scaleset).
+
+## Security design
+
+| Risk | Control |
+|:---|:---|
+| A job attacks the host or the LAN | [Softnet](https://github.com/openai/softnet) blocks the host, private networks and all inbound traffic. Only DNS on the host stays open. xrunner does not start without Softnet. |
+| A job reads host files | No shared directories, clipboard, audio or USB. |
+| A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
+| The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
+| The GitHub key leaks | GitHub App only, no personal access tokens. The key file must have mode 0600. |
+| An image or a download changes | The base image and the runner archive are pinned by SHA-256. |
+| The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
+| A guest floods the host log | Output is cleaned and limited. |
+| A job hangs | Boot, idle and job timeouts. |
+
+### Limits
+
+- A job can reach the internet, thus it can send out any secret that the workflow gives it.
+  `network.block_internet` with a short `network.allow` list reduces this risk. It does not remove it:
+  DNS tunnelling and the permitted networks stay open.
+- A job can use the DNS resolver of the host, thus it can resolve internal names.
+- `allowed_repositories` is a second check only. A refused job can run for a short time before
+  xrunner destroys its VM. The runner group is the primary control.
+- Do not give public repositories access to the runner group.
+- Softnet drops a TCP connection that is idle for 5 minutes. It also blocks IPv6.
+- The VM boundary is Apple's Virtualization framework. Install macOS updates.
+
+## Install
+
+You need an Apple silicon Mac with macOS 26 or later, Tart 2.43 or later, Softnet 0.26 or later, and
+Rust 1.89 or later.
+
+```bash
+brew install openai/tools/tart openai/tools/softnet
+softnet=$(realpath /opt/homebrew/bin/softnet)
+sudo chown root:wheel "$softnet" && sudo chmod 4755 "$softnet"
+cargo install --path . --locked
+```
+
+Do the `sudo` step again after each Softnet update.
+
+## Configure
+
+1. Create a GitHub App and install it. For an organization, give it only the organization permission
+   *Self-hosted runners: read and write*. A repository URL needs *Administration: read and write*,
+   which is much stronger, so an organization URL is better.
+2. Create a runner group and select its private repositories.
+3. Create the config:
+
+```bash
+dir="$HOME/Library/Application Support/xrunner"
+mkdir -p -m 700 "$dir"
+cp config.example.toml "$dir/config.toml"
+install -m 600 ~/Downloads/your-app.private-key.pem "$dir/app.pem"
+```
+
+4. Replace all placeholders in `config.toml`.
+
+Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
+as the guest user, when it builds the image.
+
+## Use
+
+```bash
+xrunner check    # config, host tools and GitHub login
+xrunner bake     # build the VM image, the first download is large
+xrunner verify   # test in a real VM that the host is not reachable
+xrunner run
+```
+
+```yaml
+jobs:
+  build:
+    runs-on: mac-vm
+```
+
+SIGINT and SIGTERM stop all jobs and destroy all VMs. If xrunner crashes, the next start removes the
+VMs that remain. All state is in `~/Library/Application Support/xrunner`, separate from `~/.tart`.
+
+An old base image stays in the cache after you change `vm.base_image`. To remove cached images:
+
+```bash
+TART_HOME="$HOME/Library/Application Support/xrunner/tart" tart prune --space-budget 0
+```
+
+GitHub refuses old runners after some time. Update `runner.version` and `runner.sha256` regularly.
+
+## Develop
+
+```bash
+cargo fmt --check && cargo clippy --all-targets && cargo test
+```

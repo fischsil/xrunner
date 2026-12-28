@@ -1,0 +1,44 @@
+[package]
+name = "xrunner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Ephemeral, isolated macOS VMs for GitHub Actions"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+getrandom = "0.3"
+ipnet = { version = "2.12", features = ["serde"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+nix = { version = "0.32", default-features = false, features = ["net", "signal", "user", "hostname"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy", "query"] }
+secrecy = { version = "0.10", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+url = { version = "2.5", features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.55", features = ["test-util"] }
+wiremock = "0.6"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+print_stdout = "allow"
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
+strip = "symbols"
