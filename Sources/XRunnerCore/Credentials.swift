@@ -38,17 +38,17 @@ enum Credentials: Sendable {
 }
 
 public enum CredentialFile {
-    public static func saveToken(_ text: String, in directory: String) throws -> String {
-        let path = directory + "/token"
-        try SecureFile.replace(path, try Credentials.parseToken(text).reveal() + "\n")
-        return path
+    public static func tokenPath(in directory: String) -> String { directory + "/token" }
+    public static func keyPath(in directory: String) -> String { directory + "/app.pem" }
+
+    public static func saveToken(_ text: String, in directory: String) throws {
+        let token = try Credentials.parseToken(text).reveal()
+        try SecureFile.replace(tokenPath(in: directory), token + "\n")
     }
 
-    public static func saveKey(_ pem: String, in directory: String) throws -> String {
-        let path = directory + "/app.pem"
+    public static func saveKey(_ pem: String, in directory: String) throws {
         _ = try RSAKey(pem: pem)
-        try SecureFile.replace(path, pem)
-        return path
+        try SecureFile.replace(keyPath(in: directory), pem)
     }
 }
 

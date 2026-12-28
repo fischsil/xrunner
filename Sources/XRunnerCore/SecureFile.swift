@@ -1,12 +1,12 @@
 import Foundation
 
-public enum SecureFile {
-    public enum Access: mode_t {
+enum SecureFile {
+    enum Access: mode_t {
         case ownerOnly = 0o077
         case ownerWrites = 0o022
     }
 
-    public static func read(_ path: String, _ access: Access, limit: Int) throws -> String {
+    static func read(_ path: String, _ access: Access, limit: Int) throws -> String {
         let file = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else {
             throw errno == ELOOP
@@ -48,7 +48,7 @@ public enum SecureFile {
         return file
     }
 
-    public static func replace(_ path: String, _ text: String) throws {
+    static func replace(_ path: String, _ text: String) throws {
         let directory = (path as NSString).deletingLastPathComponent
         if !FileManager.default.fileExists(atPath: directory) {
             try privateDirectory(directory)

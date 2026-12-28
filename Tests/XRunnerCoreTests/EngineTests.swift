@@ -1,23 +1,14 @@
-import CryptoKit
 import Foundation
 import Synchronization
 import Testing
 
 @testable import XRunnerCore
 
-private let sets = "/tenant/_apis/runtime/runnerscalesets"
-
 @Suite struct EngineTests {
     @Test func runsOneJobFromMessageToCleanup() async throws {
         let tart = try TartRig()
         try await tart.tart.clone("base", to: "unused")
-        var config = try Config.parse(example)
-        config.tools.tart = tart.directory.file("tart")
-        config.tools.softnet = tart.directory.file("softnet")
-        config.stateDirectory = tart.directory.file("state")
-        config.runner.sha256 = hex(SHA256.hash(data: Data("runner".utf8)))
-        try SecureFile.privateDirectory(tart.directory.file("state/cache"))
-        try tart.directory.write("state/cache/\(config.runner.sha256).tar.gz", "runner")
+        let config = try tart.engineConfig()
 
         let github = try GitHubRig()
         _ = try await github.open()
@@ -72,14 +63,8 @@ private let sets = "/tenant/_apis/runtime/runnerscalesets"
 
     @Test func aStopDuringTheBakeRemovesTheDraft() async throws {
         let tart = try TartRig()
-        var config = try Config.parse(example)
-        config.tools.tart = tart.directory.file("tart")
-        config.tools.softnet = tart.directory.file("softnet")
-        config.stateDirectory = tart.directory.file("state")
-        config.runner.sha256 = hex(SHA256.hash(data: Data("runner".utf8)))
-        try SecureFile.privateDirectory(tart.directory.file("state/cache"))
+        let config = try tart.engineConfig()
         try SecureFile.privateDirectory(tart.directory.file("state/tart"))
-        try tart.directory.write("state/cache/\(config.runner.sha256).tar.gz", "runner")
         try tart.directory.write("state/tart/hang", "")
         let stop = Latch()
         let engine = Engine(config, monitor: Monitor(), stop: stop)

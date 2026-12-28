@@ -12,11 +12,9 @@ enum Doctor {
     }
 
     static func checkSetuid(_ path: String) throws {
-        guard let real = realpath(path, nil) else { throw systemError("softnet") }
-        defer { free(real) }
-        let shown = String(cString: real)
+        let shown = try realPath(path, "softnet")
         var info = stat()
-        guard stat(real, &info) == 0 else { throw systemError(shown) }
+        guard stat(shown, &info) == 0 else { throw systemError(shown) }
         try require(
             info.st_uid == 0 && info.st_mode & S_ISUID != 0,
             "softnet cannot isolate the network without root rights. Run:\n"

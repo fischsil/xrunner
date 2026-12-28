@@ -175,6 +175,7 @@ private struct JobRow: View {
     let finished: Snapshot.FinishedJob
 
     var body: some View {
+        let (symbol, color) = outcome
         HStack(spacing: 12) {
             Image(systemName: symbol).foregroundStyle(color).frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
@@ -193,19 +194,11 @@ private struct JobRow: View {
         }
     }
 
-    private var symbol: String {
+    private var outcome: (symbol: String, color: Color) {
         switch finished.result.lowercased() {
-        case "succeeded": "checkmark.circle.fill"
-        case "failed": "xmark.circle.fill"
-        default: "minus.circle.fill"
-        }
-    }
-
-    private var color: Color {
-        switch finished.result.lowercased() {
-        case "succeeded": .green
-        case "failed": .red
-        default: .secondary
+        case "succeeded": ("checkmark.circle.fill", .green)
+        case "failed": ("xmark.circle.fill", .red)
+        default: ("minus.circle.fill", .secondary)
         }
     }
 }

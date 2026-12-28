@@ -65,7 +65,7 @@ final class HTTP: Sendable {
     }
 }
 
-final class Shared<Value: ~Copyable>: @unchecked Sendable where Value: Sendable {
+final class Shared<Value: ~Copyable & Sendable>: Sendable {
     let value: Value
     init(_ value: consuming Value) { self.value = value }
 }

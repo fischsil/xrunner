@@ -10,7 +10,7 @@ public struct Failure: Error, CustomStringConvertible, LocalizedError {
     }
 }
 
-public func require(_ condition: Bool, _ message: @autoclosure () -> String) throws {
+func require(_ condition: Bool, _ message: @autoclosure () -> String) throws {
     if !condition { throw Failure(message()) }
 }
 
@@ -37,23 +37,35 @@ func systemError(_ what: String, _ code: Int32 = errno) -> Failure {
     Failure("\(what): \(String(cString: strerror(code)))")
 }
 
-public struct Secret: Sendable, CustomStringConvertible, CustomDebugStringConvertible,
+func realPath(_ path: String, _ what: String) throws -> String {
+    guard let real = realpath(path, nil) else { throw systemError(what) }
+    defer { free(real) }
+    return String(cString: real)
+}
+
+public func hostEnvironment() -> [String: String] {
+    ProcessInfo.processInfo.environment.filter {
+        ["HOME", "USER", "LOGNAME", "TMPDIR"].contains($0.key)
+    }
+}
+
+struct Secret: Sendable, CustomStringConvertible, CustomDebugStringConvertible,
     CustomReflectable, Decodable
 {
     private let value: String
 
-    public init(_ value: String) {
+    init(_ value: String) {
         self.value = value
     }
 
-    public init(from decoder: any Decoder) throws {
+    init(from decoder: any Decoder) throws {
         value = try decoder.singleValueContainer().decode(String.self)
     }
 
-    public func reveal() -> String { value }
-    public var description: String { "[secret]" }
-    public var debugDescription: String { description }
-    public var customMirror: Mirror { Mirror(self, children: []) }
+    func reveal() -> String { value }
+    var description: String { "[secret]" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: []) }
 }
 
 public final class Latch: Sendable {
@@ -67,7 +79,7 @@ public final class Latch: Sendable {
 
     public init() {}
 
-    public var isFired: Bool { state.withLock { $0.fired } }
+    var isFired: Bool { state.withLock { $0.fired } }
 
     public func fire() {
         let waiters = state.withLock { state in
@@ -112,7 +124,7 @@ public final class Latch: Sendable {
     }
 }
 
-public protocol TimeSource: Sendable {
+protocol TimeSource: Sendable {
     func now() -> Duration
     func sleep(until deadline: Duration) async throws
 }
@@ -123,16 +135,14 @@ extension TimeSource {
     }
 }
 
-public struct SystemTime: TimeSource {
+struct SystemTime: TimeSource {
     private static let start = SuspendingClock.now
 
-    public init() {}
-
-    public func now() -> Duration {
+    func now() -> Duration {
         Self.start.duration(to: .now)
     }
 
-    public func sleep(until deadline: Duration) async throws {
+    func sleep(until deadline: Duration) async throws {
         try await Task.sleep(until: Self.start.advanced(by: deadline), clock: .suspending)
     }
 }

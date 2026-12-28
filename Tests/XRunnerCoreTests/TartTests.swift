@@ -35,6 +35,17 @@ struct TartRig {
         tools.softnet = directory.file("softnet")
         tart = try Tart(tools: tools, home: directory.path, network: .init())
     }
+
+    func engineConfig() throws -> Config {
+        var config = try Config.parse(example)
+        config.tools.tart = directory.file("tart")
+        config.tools.softnet = directory.file("softnet")
+        config.stateDirectory = directory.file("state")
+        config.runner.sha256 = runnerHash
+        try SecureFile.privateDirectory(directory.file("state/cache"))
+        try directory.write("state/cache/\(runnerHash).tar.gz", "runner")
+        return config
+    }
 }
 
 func eventually(

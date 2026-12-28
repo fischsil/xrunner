@@ -112,12 +112,9 @@ struct Message: Sendable {
     var statistics: Statistics?
     var events: [JobEvent] = []
 
-    init(id: Int = 0, statistics: Statistics? = nil, events: [JobEvent] = []) {
-        self.id = id
-        self.statistics = statistics
-        self.events = events
-    }
+}
 
+extension Message {
     init(_ body: Data) throws {
         struct Envelope: Decodable {
             let messageId: Int
@@ -257,7 +254,7 @@ actor GitHub: RunnerAPI {
                 let text = (error as? URLError)?.localizedDescription ?? "\(error)"
                 result = .failure(Failure("request to GitHub: \(text)"))
             }
-            let wait = hint ?? retryBase * (1 << attempt)
+            let wait = hint ?? backoff(attempt, base: retryBase)
             if !retry || attempt == maxRetries || wait > maxRetryWait { return try result.get() }
             Log.debug("retrying GitHub request attempt=\(attempt) wait=\(wait)")
             try await Task.sleep(for: wait)
@@ -273,16 +270,16 @@ actor GitHub: RunnerAPI {
     }
 
     private func login() async throws -> Secret {
-        guard case .app(let clientID, let installationID, let key) = credentials else {
-            guard case .token(let file) = credentials else { throw Failure("no credentials") }
-            return try Credentials.readToken(file)
-        }
-        let request = try post(
-            "/app/installations/\(installationID)/access_tokens", "Bearer",
-            key.signedToken(issuer: clientID))
-        return try await context("log in as the GitHub App") {
-            let token: Token = try decode(try await send(request).expect(201).body)
-            return token.token
+        switch credentials {
+        case .token(let file): return try Credentials.readToken(file)
+        case .app(let clientID, let installationID, let key):
+            let request = try post(
+                "/app/installations/\(installationID)/access_tokens", "Bearer",
+                key.signedToken(issuer: clientID))
+            return try await context("log in as the GitHub App") {
+                let token: Token = try decode(try await send(request).expect(201).body)
+                return token.token
+            }
         }
     }
 
@@ -548,7 +545,7 @@ actor Session: JobQueue {
 private func escaped(_ text: String) -> String {
     text.utf8.map {
         isAlphanumeric($0) || "-._~".utf8.contains($0)
-            ? String(UnicodeScalar($0)) : "%" + (($0 < 16 ? "0" : "") + String($0, radix: 16))
+            ? String(UnicodeScalar($0)) : "%" + hex([$0])
     }.joined()
 }
 

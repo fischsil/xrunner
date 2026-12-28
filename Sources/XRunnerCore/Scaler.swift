@@ -42,7 +42,6 @@ actor Scaler {
         var job: Snapshot.Job?
         var started: Duration?
         var completed: Duration?
-        var finishing = false
 
         mutating func enter(_ next: Snapshot.Phase) {
             if phase != next { (phase, since) = (next, unixNow()) }
@@ -135,22 +134,22 @@ actor Scaler {
     }
 
     private func jobStarted(_ job: Job) {
-        guard runners[job.runner] != nil else { return clearBackoff(job) }
+        guard var runner = runners[job.runner] else { return clearBackoff(job) }
         guard isAllowed(job) else {
             Log.error(
                 "job is not allowed vm=\(job.runner) "
                     + "repository=\(job.repository.debugDescription)")
-            runners[job.runner]?.end("repository is not allowed")
+            runner.end("repository is not allowed")
+            runners[job.runner] = runner
             return
         }
-        if runners[job.runner]?.started == nil {
-            runners[job.runner]?.started = time.now()
-            runners[job.runner]?.inbox?.yield(.changed)
+        if runner.started == nil {
+            runner.started = time.now()
+            runner.inbox?.yield(.changed)
         }
-        runners[job.runner]?.job = describe(job)
-        if let runner = runners[job.runner], !runner.finishing, runner.completed == nil {
-            runners[job.runner]?.enter(.busy)
-        }
+        runner.job = describe(job)
+        if runner.phase != .stopping, runner.completed == nil { runner.enter(.busy) }
+        runners[job.runner] = runner
         publish()
         Log.info(
             "job started vm=\(job.runner) repository=\(job.repository.debugDescription) "
@@ -187,12 +186,11 @@ actor Scaler {
     func converge() {
         if closed { return }
         if let notBefore, time.now() < notBefore { return }
-        let live = runners.values.count { !$0.finishing && $0.completed == nil }
+        let live = runners.values.count { $0.phase != .stopping && $0.completed == nil }
         let wanted = min(settings.max, settings.warm + min(assigned, settings.max))
         let free = settings.max - runners.count
         for _ in 0..<max(0, min(wanted - live, free)) {
-            let id = String(UInt64.random(in: .min ... .max), radix: 16)
-            let name = vmPrefix + String(repeating: "0", count: 16 - id.count) + id
+            let name = vmPrefix + hex((0..<8).map { _ in UInt8.random(in: .min ... .max) })
             let runner = Runner()
             runners[name] = runner
             tasks[name] = Task { await run(name, runner.stop) }
@@ -218,7 +216,6 @@ actor Scaler {
 
         let runner = runners[name]
         let completed = runner?.completed != nil
-        runners[name]?.finishing = true
         runners[name]?.enter(.stopping)
         Log.info("destroying VM vm=\(name) reason=\(runner?.reason ?? "finished")")
         if completed || runner?.started != nil || removed {
@@ -286,9 +283,7 @@ actor Scaler {
                 inbox.yield(event)
             }
         }
-        var timer: Task<Void, any Error>?
-        let removed = await follow(name, runner.id, events, inbox, &timer)
-        timer?.cancel()
+        let removed = await follow(name, runner.id, events, inbox)
         for watcher in watchers { watcher.cancel() }
         runners[name]?.inbox = nil
         job.cancel()
@@ -298,8 +293,10 @@ actor Scaler {
 
     private func follow(
         _ name: String, _ id: Int, _ events: AsyncStream<Event>,
-        _ inbox: AsyncStream<Event>.Continuation, _ timer: inout Task<Void, any Error>?
+        _ inbox: AsyncStream<Event>.Continuation
     ) async -> Bool {
+        var timer: Task<Void, any Error>?
+        defer { timer?.cancel() }
         var idleUntil = time.now() + settings.idleTimeout
         var iterator = events.makeAsyncIterator()
         while true {

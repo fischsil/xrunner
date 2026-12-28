@@ -4,7 +4,7 @@ import Testing
 
 @testable import XRunnerCore
 
-private let sets = "/tenant/_apis/runtime/runnerscalesets"
+let sets = "/tenant/_apis/runtime/runnerscalesets"
 
 func jwt(expires: Int) -> String {
     "\(base64URL(Data("{}".utf8))).\(base64URL(Data("{\"exp\":\(expires)}".utf8))).sig"

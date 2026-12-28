@@ -34,18 +34,13 @@ final class Tart: VMs {
     private let running = Mutex<[String: Running]>([:])
 
     init(tools: Config.Tools, home: String, network: Config.Network) throws {
-        guard let real = realpath(tools.softnet, nil) else { throw systemError("softnet") }
-        defer { free(real) }
-        let directory = (String(cString: real) as NSString).deletingLastPathComponent
-        var environment = [
-            "PATH": "\(directory):/usr/bin:/bin:/usr/sbin:/sbin",
-            "TART_HOME": home,
-            "TART_NO_AUTO_PRUNE": "1",
-            "LANG": "en_US.UTF-8",
-        ]
-        for key in ["HOME", "USER", "LOGNAME", "TMPDIR"] {
-            environment[key] = ProcessInfo.processInfo.environment[key]
-        }
+        let softnet = try realPath(tools.softnet, "softnet")
+        let directory = (softnet as NSString).deletingLastPathComponent
+        var environment = hostEnvironment()
+        environment["PATH"] = "\(directory):/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["TART_HOME"] = home
+        environment["TART_NO_AUTO_PRUNE"] = "1"
+        environment["LANG"] = "en_US.UTF-8"
         self.environment = environment
         self.network = network
         binary = tools.tart
@@ -77,11 +72,9 @@ final class Tart: VMs {
         }
         let child = try Child(
             binary, ["list", "--source", "local", "--format", "json"], environment: environment)
-        let output = try await context("tart list") {
-            try await withLimit(.seconds(60)) { try await collect(child) }
-        }
-        return try context("tart list") {
-            try JSONDecoder().decode([Entry].self, from: output).map(\.name)
+        return try await context("tart list") {
+            let output = try await withLimit(.seconds(60)) { try await collect(child) }
+            return try JSONDecoder().decode([Entry].self, from: output).map(\.name)
         }
     }
 
@@ -133,7 +126,7 @@ final class Tart: VMs {
         async throws -> String
     {
         var argv = ["exec"]
-        var stdin = Child.Stdin.pipe
+        var stdin = Child.Stream.pipe
         if case .none = input { stdin = .null } else { argv.append("-i") }
         argv += [name, "/bin/zsh", "-lc", script, "xrunner"] + arguments
         let child = try Child(binary, argv, environment: environment, stdin: stdin)
@@ -187,11 +180,7 @@ func collect(_ child: Child) async throws -> Data {
     }
     async let output = onThread { read(child.stdout) }
     async let errors = onThread { read(child.stderr) }
-    let problem = await withTaskCancellationHandler {
-        await child.wait()
-    } onCancel: {
-        child.killGroup()
-    }
+    let problem = await child.waitKillingOnCancel()
     let (out, err) = await (output, errors)
     try Task.checkCancellation()
     if let problem {
@@ -209,11 +198,7 @@ private func drive(_ child: Child, _ operation: String, _ input: Input) async th
             close(stdin)
         }
     }
-    let problem = await withTaskCancellationHandler {
-        await child.wait()
-    } onCancel: {
-        child.killGroup()
-    }
+    let problem = await child.waitKillingOnCancel()
     // A grandchild can keep the pipes open after the command exits.
     try? await withLimit(.seconds(5)) {
         try await output.done.wait()

@@ -4,7 +4,7 @@ import Testing
 
 @testable import XRunnerCore
 
-private let runnerHash = hex(SHA256.hash(data: Data("runner".utf8)))
+let runnerHash = hex(SHA256.hash(data: Data("runner".utf8)))
 
 private func setup() throws -> (TemporaryDirectory, ImageSpec) {
     let directory = try TemporaryDirectory()

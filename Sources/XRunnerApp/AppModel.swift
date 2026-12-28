@@ -63,11 +63,11 @@ final class AppModel {
 
     func save(_ draft: Config, token: String, key: String?) throws {
         var draft = draft
-        if !token.isEmpty { draft.github.tokenFile = directory + "/token" }
-        if key != nil { draft.github.privateKeyFile = directory + "/app.pem" }
+        if !token.isEmpty { draft.github.tokenFile = CredentialFile.tokenPath(in: directory) }
+        if key != nil { draft.github.privateKeyFile = CredentialFile.keyPath(in: directory) }
         try draft.validate()
-        if !token.isEmpty { _ = try CredentialFile.saveToken(token, in: directory) }
-        if let key { _ = try CredentialFile.saveKey(key, in: directory) }
+        if !token.isEmpty { try CredentialFile.saveToken(token, in: directory) }
+        if let key { try CredentialFile.saveKey(key, in: directory) }
         try draft.save(configPath)
         loadConfig()
     }
@@ -104,11 +104,9 @@ final class AppModel {
     private func launch(_ arguments: [String], as next: Activity) {
         lastError = nil
         do {
-            let environment = ProcessInfo.processInfo.environment.filter {
-                ["HOME", "USER", "LOGNAME", "TMPDIR"].contains($0.key)
-            }
             let child = try Child(
-                enginePath, ["--config", configPath] + arguments, environment: environment,
+                enginePath, ["--config", configPath] + arguments,
+                environment: hostEnvironment(),
                 stdin: .pipe)
             self.child = child
             activity = next

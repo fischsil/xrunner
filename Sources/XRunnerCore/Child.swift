@@ -4,15 +4,11 @@ import Synchronization
 /// A child process in its own process group. It inherits no other descriptors,
 /// so parallel children cannot hold each other's pipes open.
 public final class Child: Sendable {
-    public enum Stdin: Sendable {
+    public enum Stream: Sendable {
         case null, pipe
     }
 
-    public enum Output: Sendable {
-        case null, pipe
-    }
-
-    public let pid: pid_t
+    private let pid: pid_t
     public let stdin: Int32?
     public let stdout: Int32?
     public let stderr: Int32?
@@ -21,7 +17,7 @@ public final class Child: Sendable {
 
     public init(
         _ path: String, _ arguments: [String], environment: [String: String],
-        stdin: Stdin = .null, output: Output = .pipe
+        stdin: Stream = .null, output: Stream = .pipe
     ) throws {
         var opened: [Int32] = []
         var childEnds: [Int32] = []
@@ -107,6 +103,14 @@ public final class Child: Sendable {
 
     func killGroup() {
         status.withLock { if $0 == nil { _ = killpg(pid, SIGKILL) } }
+    }
+
+    func waitKillingOnCancel() async -> String? {
+        await withTaskCancellationHandler {
+            await wait()
+        } onCancel: {
+            killGroup()
+        }
     }
 
     public func wait() async -> String? {
