@@ -179,7 +179,7 @@ func failure(_ body: () async throws -> some Any) async -> String {
         close(input)
         #expect(try await collect(first) == Data("hi".utf8))
         second.killGroup()
-        #expect(await second.wait() == "signal 9")
+        #expect(await second.wait() == .signal(SIGKILL))
 
         #expect(dup2(STDERR_FILENO, 200) == 200)
         defer { close(200) }

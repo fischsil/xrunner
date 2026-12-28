@@ -22,7 +22,7 @@ struct LogsView: View {
     }
 
     private func color(_ text: String) -> Color {
-        if text.contains(" ERROR ") || text.hasPrefix("error: ") { return .red }
+        if text.contains(" ERROR ") || text.hasPrefix(Log.errorPrefix) { return .red }
         return text.contains("  WARN ") ? .orange : .primary
     }
 }

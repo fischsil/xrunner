@@ -29,15 +29,14 @@ final class HTTP: Sendable {
     func send(_ request: URLRequest, timeout: Duration, maxBody: Int = 16 << 20) async throws
         -> Reply
     {
-        let body = Mutex(Data())
-        let box = Shared(body)
+        let body = Shared(Mutex(Data()))
         var reply = try await stream(request, timeout: timeout, redirects: false) { chunk in
-            try box.value.withLock {
+            try body.value.withLock {
                 try require($0.count + chunk.count <= maxBody, "the answer is too large")
                 $0.append(chunk)
             }
         }
-        reply.body = box.value.withLock { $0 }
+        reply.body = body.value.withLock { $0 }
         return reply
     }
 

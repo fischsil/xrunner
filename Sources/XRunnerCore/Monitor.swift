@@ -9,7 +9,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         case booting, idle, busy, stopping
     }
 
-    public struct Job: Codable, Equatable, Hashable, Sendable {
+    public struct Job: Codable, Equatable, Sendable {
         public var id: String
         public var name: String
         public var repository: String
@@ -124,8 +124,8 @@ public final class Monitor: @unchecked Sendable {
         }
     }
 
-    public func flush(limit: TimeInterval = 2) {
-        let deadline = Date(timeIntervalSinceNow: limit)
+    public func flush() {
+        let deadline = Date(timeIntervalSinceNow: 2)
         condition.withLock {
             while writing, condition.wait(until: deadline) {}
         }

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Action: String, CaseIterable, Sendable {
+public enum Action: String, Sendable {
     case check, bake, verify, run, unregister
 }
 

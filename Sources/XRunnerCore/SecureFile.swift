@@ -61,7 +61,7 @@ enum SecureFile {
         let draft = path + ".new"
         let file = try createPrivate(draft)
         defer { close(file) }
-        guard fchmod(file, 0o600) == 0, writeAll(file, Array(text.utf8)), fsync(file) == 0,
+        guard fchmod(file, 0o600) == 0, writeAll(file, text), fsync(file) == 0,
             rename(draft, path) == 0
         else {
             let error = systemError("replace \(path)")

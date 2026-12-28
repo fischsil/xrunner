@@ -56,10 +56,10 @@ struct MainView: View {
 
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
-    @State private var openLogs: Set<String> = []
     @State private var shownJobs = 20
 
     var body: some View {
+        @Bindable var model = model
         if let problem = model.configProblem {
             ContentUnavailableView {
                 Label("The Config Is Not Valid", systemImage: "exclamationmark.triangle")
@@ -89,14 +89,14 @@ struct OverviewView: View {
                         Text(emptyText).foregroundStyle(.secondary)
                     }
                     ForEach(model.snapshot.vms) { vm in
-                        LogDisclosure(log: vm.job?.log, open: $openLogs) { VMRow(vm: vm) }
+                        LogDisclosure(log: vm.job?.log, open: $model.openLogs) { VMRow(vm: vm) }
                     }
                 }
                 Section("Job History") {
                     let history = model.history
                     if history.isEmpty { Text("No jobs yet").foregroundStyle(.secondary) }
                     ForEach(history.prefix(shownJobs)) { record in
-                        LogDisclosure(log: record.job.log, open: $openLogs) {
+                        LogDisclosure(log: record.job.log, open: $model.openLogs) {
                             JobRow(record: record)
                         }
                     }
@@ -171,11 +171,7 @@ private struct VMRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "desktopcomputer").foregroundStyle(vm.phase.color).frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: vm.job?.name ?? vm.name).lineLimit(1)
-                Text(verbatim: vm.job?.repository ?? "No job yet")
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
+            RowTitle(title: vm.job?.name ?? vm.name, detail: vm.job?.repository ?? "No job yet")
             Spacer()
             Text(Date(timeIntervalSince1970: Double(vm.since)), style: .timer)
                 .monospacedDigit().foregroundStyle(.secondary)
@@ -193,11 +189,7 @@ private struct JobRow: View {
         let (title, symbol, color) = outcome
         HStack(spacing: 12) {
             Image(systemName: symbol).foregroundStyle(color).frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: record.job.name).lineLimit(1)
-                Text(verbatim: record.job.repository)
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
+            RowTitle(title: record.job.name, detail: record.job.repository)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(verbatim: title).foregroundStyle(color)
@@ -224,6 +216,18 @@ private struct JobRow: View {
         case "succeeded": ("Succeeded", "checkmark.circle.fill", .green)
         case "failed": ("Failed", "xmark.circle.fill", .red)
         case let other?: (other.capitalized, "minus.circle.fill", .secondary)
+        }
+    }
+}
+
+private struct RowTitle: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title).lineLimit(1)
+            Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 }

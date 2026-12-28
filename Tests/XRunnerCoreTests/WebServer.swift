@@ -39,18 +39,9 @@ final class WebServer: Sendable {
 
     init() throws {
         signal(SIGPIPE, SIG_IGN)
-        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        var address = IPv4(bits: 0x7F00_0001).socketAddress
-        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(socket, $0, size) == 0 && listen(socket, 16) == 0
-                    && getsockname(socket, $0, &size) == 0
-            }
-        }
-        guard bound else { throw systemError("start the test server") }
+        let (socket, port) = try openListener(on: IPv4(bits: 0x7F00_0001))
         self.socket = socket
-        url = "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))"
+        url = "http://127.0.0.1:\(port)"
         Thread.detachNewThread { [weak self] in
             while case let client = accept(socket, nil, nil), client >= 0 {
                 Thread.detachNewThread { [weak self] in

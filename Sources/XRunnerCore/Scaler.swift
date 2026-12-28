@@ -190,7 +190,6 @@ actor Scaler {
         runner.job = describe(job)
         if runner.isLive { runner.enter(.busy) }
         runners[job.runner] = runner
-        publish()
         Log.info(
             "job started vm=\(job.runner) repository=\(job.repository.debugDescription) "
                 + "job=\(job.id.debugDescription) workflow=\(job.workflow.debugDescription) "
@@ -200,7 +199,6 @@ actor Scaler {
     private func jobCompleted(_ job: Job, _ source: Int) {
         history.completed(
             describe(job), printable(job.result), from: job.assigned, to: job.finished)
-        publish()
         guard let runner = runners[job.runner] else { return clearBackoff(source) }
         guard runner.completed == nil else { return }
         Log.info(
@@ -209,7 +207,6 @@ actor Scaler {
         runners[job.runner]?.completed = time.now()
         runners[job.runner]?.enter(.stopping)
         runner.inbox?.yield(.changed)
-        publish()
     }
 
     // A short job can end before its messages arrive, and then its VM was

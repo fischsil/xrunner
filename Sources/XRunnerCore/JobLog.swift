@@ -81,9 +81,9 @@ final class JobLog: Sendable {
         let text = clean(String(decoding: state.line, as: UTF8.self)) + "\n"
         state.line = []
         state.size += text.utf8.count
-        _ = writeAll(file, Array(text.utf8))
+        _ = writeAll(file, text)
         if state.size >= Self.maxSize {
-            _ = writeAll(file, Array("##[warning]The rest of the log is only on GitHub\n".utf8))
+            _ = writeAll(file, "##[warning]The rest of the log is only on GitHub\n")
         }
     }
 

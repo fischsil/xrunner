@@ -3,279 +3,217 @@ import UniformTypeIdentifiers
 import XRunnerCore
 
 struct SettingsView: View {
-    private enum Login: String, CaseIterable {
-        case token = "Token"
-        case app = "GitHub App"
-    }
-
-    private struct Address: Identifiable {
-        let id = UUID()
-        var url = ""
-    }
-
     @Environment(AppModel.self) private var model
-    @State private var addresses = [Address()]
-    @State private var draft = Config()
-    @State private var login = Login.token
-    @State private var token = ""
-    @State private var key: String?
-    @State private var repositories = ""
-    @State private var networks = ""
-    @State private var isImporting = false
     @State private var problem: String?
-    @State private var isSaved = false
 
     var body: some View {
+        @Bindable var model = model
         Form {
-            github
-            machines
-            network
-            advanced
+            switch model.settingsPane {
+            case .github: GitHubSettings(draft: $model.draft)
+            case .machines: MachineSettings(draft: $model.draft)
+            case .network: NetworkSettings(draft: $model.draft)
+            case .advanced: AdvancedSettings(config: $model.draft.config)
+            }
         }
         .formStyle(.grouped)
+        .safeAreaInset(edge: .top) {
+            Picker("Settings", selection: $model.settingsPane) {
+                ForEach(SettingsPane.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .padding(.horizontal, 20).padding(.vertical, 8)
+        }
         .safeAreaInset(edge: .bottom) { footer }
-        .onAppear(perform: load)
-        .fileImporter(
-            isPresented: $isImporting, allowedContentTypes: [.item], onCompletion: importKey)
-    }
-
-    private var github: some View {
-        Section {
-            ForEach($addresses) { $address in
-                HStack {
-                    TextField(
-                        address.id == addresses.first?.id
-                            ? "Repository or organization" : "Repository",
-                        text: $address.url, prompt: hint("https://github.com/owner/repository"))
-                    if addresses.count > 1 {
-                        Button("Remove", systemImage: "minus.circle") {
-                            addresses.removeAll { $0.id == address.id }
-                        }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    }
-                }
-            }
-            if Config.GitHub.isOrganization(urls) {
-                TextField("Runner group", text: optional($draft.github.runnerGroup))
-                TextField(
-                    "Allowed repositories", text: $repositories,
-                    prompt: hint("owner/app, owner/site"))
-            } else {
-                Button("Add Repository", systemImage: "plus") { addresses.append(Address()) }
-                    .buttonStyle(.borderless)
-            }
-            Picker("Log in with", selection: $login) {
-                ForEach(Login.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
-            if login == .token {
-                SecureField(
-                    "Fine-grained token", text: $token,
-                    prompt: hint(draft.github.tokenFile == nil ? "github_pat_…" : "Saved"))
-                Link(
-                    "Create a token on GitHub",
-                    destination: URL(
-                        string: "https://github.com/settings/personal-access-tokens/new")
-                        ?? URL(filePath: "/"))
-            } else {
-                TextField("Client ID", text: optional($draft.github.appClientID))
-                TextField(
-                    "Installation ID", value: $draft.github.installationID,
-                    format: .number.grouping(.never))
-                LabeledContent("Private key") {
-                    HStack {
-                        Text(
-                            key != nil
-                                ? "Selected" : draft.github.privateKeyFile == nil ? "None" : "Saved"
-                        )
-                        .foregroundStyle(.secondary)
-                        Button("Choose…") { isImporting = true }
-                    }
-                }
-            }
-        } header: {
-            Text("GitHub")
-        } footer: {
-            Text(
-                "The token needs the permission Administration: read and write for each repository. For an organization, it needs Self-hosted runners: read and write."
-            )
-        }
-    }
-
-    private var machines: some View {
-        Section {
-            TextField("Label for runs-on", text: $draft.runner.name)
-            Picker("VMs at the same time", selection: $draft.vm.max) {
-                ForEach(1...Config.maxMacVMs, id: \.self) { Text("\($0)") }
-            }
-            Stepper(value: $draft.vm.warm, in: 0...draft.vm.max) {
-                StepperLabel(title: "VMs that wait for a job", value: "\(draft.vm.warm)")
-            }
-            .disabled(urls.count > 1)
-            Stepper(
-                value: $draft.vm.cpus,
-                in: 1...max(draft.vm.cpus, ProcessInfo.processInfo.processorCount)
-            ) {
-                StepperLabel(title: "CPUs for each VM", value: "\(draft.vm.cpus)")
-            }
-            Stepper(
-                value: $draft.vm.memoryMB, in: 4096...max(draft.vm.memoryMB, hostMemoryMB),
-                step: 1024
-            ) {
-                StepperLabel(
-                    title: "Memory for each VM",
-                    value: "\((Double(draft.vm.memoryMB) / 1024).formatted()) GB")
-            }
-            Toggle("Copy Xcode from this Mac into the VMs", isOn: usesXcode)
-            if draft.vm.xcode != nil {
-                TextField("Xcode", text: optional($draft.vm.xcode))
-            }
-            Toggle("Show the VM window", isOn: $draft.vm.showWindow)
-        } header: {
-            Text("Virtual Machines")
-        } footer: {
-            Text(
-                "Xcode is copied when the image is built, and again after each Xcode update. If you close the window of a VM, the VM stops and its job fails."
-            )
-        }
-        .onChange(of: draft.vm.max) { draft.vm.warm = min(draft.vm.warm, draft.vm.max) }
-    }
-
-    private var network: some View {
-        Section {
-            TextField(
-                "Allowed private networks", text: $networks,
-                prompt: hint("10.1.0.0/16"))
-            Toggle("Block the internet", isOn: $draft.network.blockInternet)
-        } header: {
-            Text("Network")
-        } footer: {
-            Text("This Mac and all other private networks always stay blocked.")
-        }
-    }
-
-    private var advanced: some View {
-        Section("Advanced") {
-            DisclosureGroup("Image, timeouts and tools") {
-                TextField("Base image", text: $draft.vm.baseImage)
-                TextField(
-                    "Bake scripts", text: optional($draft.vm.bakeScripts), prompt: hint("None"))
-                TextField("Runner version", text: $draft.runner.version)
-                TextField("Runner SHA-256", text: $draft.runner.sha256)
-                TextField(
-                    "Start timeout in seconds", value: $draft.vm.bootTimeoutSeconds, format: .number
-                )
-                TextField(
-                    "Idle timeout in minutes", value: $draft.vm.idleTimeoutMinutes, format: .number)
-                TextField(
-                    "Job timeout in minutes", value: $draft.vm.jobTimeoutMinutes, format: .number)
-                TextField("Tart", text: $draft.tools.tart)
-                TextField("Softnet", text: $draft.tools.softnet)
-                Toggle("Allow the default runner group", isOn: $draft.github.allowDefaultGroup)
-                Toggle("Debug logs", isOn: $draft.debug)
-            }
-        }
+        .onChange(of: model.draft) { problem = nil }
     }
 
     private var footer: some View {
         HStack {
-            if let problem {
-                Label {
-                    Text(verbatim: problem).textSelection(.enabled)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                }
-            } else if isSaved {
-                Label(
-                    model.activity == .running ? "Saved. Stop and start to use it." : "Saved",
-                    systemImage: "checkmark.circle.fill"
-                )
-                .foregroundStyle(.green)
-            } else if model.configProblem != nil {
-                Text("Save replaces the config file that is not valid.").foregroundStyle(.secondary)
-            }
+            message
             Spacer()
-            Button("Save", action: save).buttonStyle(.borderedProminent).keyboardShortcut("s")
+            if model.hasChanges {
+                Button("Revert") { model.revert() }
+                Button("Save", action: save)
+                    .buttonStyle(.borderedProminent).keyboardShortcut("s")
+            } else if model.needsRestart {
+                Button("Restart Now") {
+                    if confirmStop(model) { model.restart() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
         }
+        .frame(minHeight: 28)
         .padding()
         .background(.bar)
     }
 
+    @ViewBuilder private var message: some View {
+        if let problem {
+            Label {
+                Text(verbatim: problem).textSelection(.enabled)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            }
+        } else if model.configProblem != nil {
+            Text("Save replaces the config file that is not valid.").foregroundStyle(.secondary)
+        } else if model.hasChanges {
+            Text(
+                model.isConfigured && model.draft.config.needsNewImage(after: model.config)
+                    ? "Unsaved changes. The next start builds the VM image again."
+                    : "Unsaved changes"
+            )
+            .foregroundStyle(.secondary)
+        } else if model.needsRestart {
+            Text("Saved. Restart xrunner to use the new settings.").foregroundStyle(.secondary)
+        } else if model.isConfigured {
+            Label("All changes are saved", systemImage: "checkmark.circle")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func save() {
+        do { try model.save() } catch {
+            problem = readable(error)
+            if let pane = SettingsPane(problem: "\(error)") { model.settingsPane = pane }
+        }
+    }
+}
+
+private struct MachineSettings: View {
+    @Binding var draft: SettingsDraft
+    @State private var isChoosingXcode = false
+
+    var body: some View {
+        jobs
+        size
+        xcode
+        Section {
+            Toggle("Show the VM window", isOn: $draft.config.vm.showWindow)
+        } footer: {
+            Text("If you close the window of a VM, the VM stops and its job fails.")
+        }
+    }
+
+    private var jobs: some View {
+        Section {
+            TextField("Label for runs-on", text: $draft.config.runner.name)
+            Picker("VMs at the same time", selection: $draft.config.vm.max) {
+                ForEach(1...Config.maxMacVMs, id: \.self) { Text("\($0)") }
+            }
+            if draft.repositories.count <= 1 {
+                Stepper(value: $draft.config.vm.warm, in: 0...draft.config.vm.max) {
+                    StepperLabel(
+                        title: "VMs that wait for a job", value: "\(draft.config.vm.warm)")
+                }
+            }
+        } header: {
+            Text("Jobs")
+        } footer: {
+            Text(
+                draft.repositories.count <= 1
+                    ? "A VM that waits starts a job faster, but it uses memory all the time."
+                    : "All repositories share these VMs. macOS permits at most \(Config.maxMacVMs)."
+            )
+        }
+        .onChange(of: draft.config.vm.max) {
+            draft.config.vm.warm = min(draft.config.vm.warm, draft.config.vm.max)
+        }
+    }
+
+    private var size: some View {
+        Section {
+            Stepper(
+                value: $draft.config.vm.cpus,
+                in: 1...max(draft.config.vm.cpus, ProcessInfo.processInfo.processorCount)
+            ) {
+                StepperLabel(title: "CPUs", value: "\(draft.config.vm.cpus)")
+            }
+            Stepper(
+                value: $draft.config.vm.memoryMB,
+                in: 4096...max(draft.config.vm.memoryMB, hostMemoryMB), step: 1024
+            ) {
+                StepperLabel(
+                    title: "Memory",
+                    value: "\((Double(draft.config.vm.memoryMB) / 1024).formatted()) GB")
+            }
+        } header: {
+            Text("Each VM")
+        } footer: {
+            Text(
+                "This Mac has \(ProcessInfo.processInfo.processorCount) CPUs and \(hostMemoryMB / 1024) GB of memory."
+            )
+        }
+    }
+
+    private var xcode: some View {
+        Section {
+            Toggle("Copy Xcode from this Mac into the VMs", isOn: usesXcode)
+            if let path = draft.config.vm.xcode {
+                LabeledContent("Xcode") {
+                    HStack {
+                        Text(verbatim: path).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                        Button("Choose…") { isChoosingXcode = true }
+                    }
+                }
+            }
+        } header: {
+            Text("Xcode")
+        } footer: {
+            Text("xrunner builds the VM image again after each Xcode update.")
+        }
+        .fileImporter(isPresented: $isChoosingXcode, allowedContentTypes: [.applicationBundle]) {
+            if let url = try? $0.get() { draft.config.vm.xcode = url.path(percentEncoded: false) }
+        }
+    }
+
     private var usesXcode: Binding<Bool> {
         Binding {
-            draft.vm.xcode != nil
+            draft.config.vm.xcode != nil
         } set: {
-            draft.vm.xcode = $0 ? "/Applications/Xcode.app" : nil
+            draft.config.vm.xcode = $0 ? "/Applications/Xcode.app" : nil
         }
     }
 
     private var hostMemoryMB: Int { Int(ProcessInfo.processInfo.physicalMemory >> 20) }
+}
 
-    private var urls: [String] {
-        addresses.map { $0.url.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
+private struct NetworkSettings: View {
+    @Binding var draft: SettingsDraft
 
-    private func load() {
-        draft = model.config
-        addresses = draft.github.urls.map { Address(url: $0) }
-        if addresses.isEmpty { addresses = [Address()] }
-        login = draft.github.appClientID == nil ? .token : .app
-        repositories = draft.github.allowedRepositories.joined(separator: ", ")
-        networks = draft.network.allow.joined(separator: ", ")
-        token = ""
-        key = nil
-    }
-
-    private func save() {
-        isSaved = false
-        var next = draft
-        next.github.urls = urls
-        next.github.allowedRepositories = list(repositories)
-        next.network.allow = list(networks)
-        if login == .token {
-            next.github.appClientID = nil
-            next.github.installationID = nil
-            next.github.privateKeyFile = nil
-        } else {
-            next.github.tokenFile = nil
-        }
-        do {
-            try model.save(
-                next, token: login == .token ? token : "", key: login == .app ? key : nil)
-            problem = nil
-            isSaved = true
-            load()
-        } catch {
-            problem = "\(error)"
+    var body: some View {
+        Section {
+            Toggle("Block the internet", isOn: $draft.config.network.blockInternet)
+            TextField(
+                "Allowed private networks", text: $draft.networks, prompt: hint("None"))
+        } footer: {
+            Text(
+                "Example: 10.1.0.0/16. This Mac and all other private networks always stay blocked."
+            )
         }
     }
+}
 
-    private func importKey(_ result: Result<URL, any Error>) {
-        do {
-            let file = try result.get()
-            let handle = try FileHandle(forReadingFrom: file)
-            defer { try? handle.close() }
-            let data = try handle.read(upToCount: 64 << 10) ?? Data()
-            key = String(decoding: data, as: UTF8.self)
-            problem = nil
-        } catch {
-            problem = error.localizedDescription
+private struct AdvancedSettings: View {
+    @Binding var config: Config
+
+    var body: some View {
+        Section("VM Image") {
+            TextField("Base image", text: $config.vm.baseImage)
+            TextField("Bake scripts", text: optional($config.vm.bakeScripts), prompt: hint("None"))
+            TextField("Runner version", text: $config.runner.version)
+            TextField("Runner SHA-256", text: $config.runner.sha256)
         }
-    }
-
-    private func hint(_ text: String) -> Text {
-        Text(verbatim: text).foregroundStyle(.tertiary)
-    }
-
-    private func list(_ text: String) -> [String] {
-        text.split { ", \n".contains($0) }.map(String.init)
-    }
-
-    private func optional(_ value: Binding<String?>) -> Binding<String> {
-        Binding {
-            value.wrappedValue ?? ""
-        } set: {
-            value.wrappedValue = $0.isEmpty ? nil : $0
+        Section("Timeouts") {
+            TextField("Start, in seconds", value: $config.vm.bootTimeoutSeconds, format: .number)
+            TextField("Idle, in minutes", value: $config.vm.idleTimeoutMinutes, format: .number)
+            TextField("Job, in minutes", value: $config.vm.jobTimeoutMinutes, format: .number)
+        }
+        Section("Tools") {
+            TextField("Tart", text: $config.tools.tart)
+            TextField("Softnet", text: $config.tools.softnet)
+            Toggle("Debug logs", isOn: $config.debug)
         }
     }
 }
@@ -291,4 +229,23 @@ private struct StepperLabel: View {
             Text(verbatim: value).monospacedDigit().foregroundStyle(.secondary)
         }
     }
+}
+
+func hint(_ text: String) -> Text {
+    Text(verbatim: text).foregroundStyle(.tertiary)
+}
+
+func optional(_ value: Binding<String?>) -> Binding<String> {
+    Binding {
+        value.wrappedValue ?? ""
+    } set: {
+        value.wrappedValue = $0.isEmpty ? nil : $0
+    }
+}
+
+func readable(_ error: any Error) -> String {
+    let text = "\(error)"
+    guard text.hasPrefix("github.url"), let colon = text.firstRange(of: ": ") else { return text }
+    let rest = text[colon.upperBound...]
+    return rest.prefix(1).uppercased() + rest.dropFirst()
 }

@@ -34,7 +34,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 
 identity=${CODESIGN_IDENTITY:--}
-codesign --force --options runtime --sign "$identity" "$app/Contents/Helpers/xrunner"
-codesign --force --options runtime --sign "$identity" "$app"
+timestamp=--timestamp
+[ "$identity" != - ] || timestamp=--timestamp=none
+codesign --force --options runtime "$timestamp" --sign "$identity" "$app/Contents/Helpers/xrunner"
+codesign --force --options runtime "$timestamp" --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 echo "$PWD/$app"

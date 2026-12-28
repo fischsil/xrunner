@@ -23,6 +23,7 @@ public struct Config: Codable, Equatable, Sendable {
         public var installationID: Int?
         public var privateKeyFile: String?
         public var tokenFile: String?
+        public var tokenFiles: [String: String] = [:]
         public var runnerGroup: String?
         public var allowDefaultGroup = false
         public var allowedRepositories: [String] = []
@@ -33,6 +34,7 @@ public struct Config: Codable, Equatable, Sendable {
             case installationID = "installation_id"
             case privateKeyFile = "private_key_file"
             case tokenFile = "token_file"
+            case tokenFiles = "token_files"
             case runnerGroup = "runner_group"
             case allowDefaultGroup = "allow_default_group"
             case allowedRepositories = "allowed_repositories"
@@ -94,15 +96,29 @@ public struct Config: Codable, Equatable, Sendable {
         }
     }
 
-    struct Target: Equatable {
-        let owner: String
-        let repository: String?
+    public struct Target: Equatable, Sendable {
+        public let owner: String
+        public let repository: String?
         let host: String
         let port: Int?
 
         var origin: String { "https://\(host)\(port.map { ":\($0)" } ?? "")" }
-        var name: String { owner + (repository.map { "/\($0)" } ?? "") }
-        var url: String { "\(origin)/\(name)" }
+        public var name: String { owner + (repository.map { "/\($0)" } ?? "") }
+        public var url: String { "\(origin)/\(name)" }
+
+        /// The GitHub form for a new token, with the owner and the permission filled in.
+        public var tokenForm: URL? {
+            var form = URLComponents(string: "\(origin)/settings/personal-access-tokens/new")
+            let permission =
+                repository == nil ? "organization_self_hosted_runners" : "administration"
+            form?.queryItems = [
+                URLQueryItem(name: "name", value: String("xrunner \(name)".prefix(40))),
+                URLQueryItem(name: "target_name", value: owner),
+                URLQueryItem(name: "expires_in", value: "90"),
+                URLQueryItem(name: permission, value: "write"),
+            ]
+            return form?.url
+        }
     }
 
     enum Auth: Equatable {
@@ -170,6 +186,7 @@ extension Config.GitHub {
         try c.read(.installationID, into: &installationID)
         try c.read(.privateKeyFile, into: &privateKeyFile)
         try c.read(.tokenFile, into: &tokenFile)
+        try c.read(.tokenFiles, into: &tokenFiles)
         try c.read(.runnerGroup, into: &runnerGroup)
         try c.read(.allowDefaultGroup, into: &allowDefaultGroup)
         try c.read(.allowedRepositories, into: &allowedRepositories)
@@ -186,6 +203,7 @@ extension Config.GitHub {
         try c.encodeIfPresent(installationID, forKey: .installationID)
         try c.encodeIfPresent(privateKeyFile, forKey: .privateKeyFile)
         try c.encodeIfPresent(tokenFile, forKey: .tokenFile)
+        if !tokenFiles.isEmpty { try c.encode(tokenFiles, forKey: .tokenFiles) }
         try c.encodeIfPresent(runnerGroup, forKey: .runnerGroup)
         try c.encode(allowDefaultGroup, forKey: .allowDefaultGroup)
         try c.encode(allowedRepositories, forKey: .allowedRepositories)
@@ -269,14 +287,31 @@ extension Config {
 
     var stateRoot: String { stateDirectory ?? Self.defaultDirectory }
 
+    public func needsNewImage(after old: Self) -> Bool {
+        func parts(_ config: Self) -> [String?] {
+            [
+                config.vm.baseImage, config.vm.bakeScripts, config.vm.xcode,
+                config.runner.version, config.runner.sha256, String(config.vm.cpus),
+                String(config.vm.memoryMB),
+            ]
+        }
+        return parts(self) != parts(old)
+    }
+
     /// Clears the settings that are not valid for the kind of the GitHub URLs.
     public func normalized() -> Self {
         var next = self
-        if !GitHub.isOrganization(github.urls) {
+        let targets = try? github.targets()
+        if targets == nil || targets?.first?.repository != nil {
             next.github.runnerGroup = nil
             next.github.allowedRepositories = []
         }
         if github.urls.count > 1 { next.vm.warm = 0 }
+        if let targets {
+            next.github.tokenFiles = github.tokenFiles.filter { name, _ in
+                targets.contains { sameName($0.name, name) }
+            }
+        }
         return next
     }
 
@@ -316,13 +351,21 @@ extension Config.GitHub {
     fileprivate func validate() throws {
         let targets = try targets()
         let target = targets[0]
-        _ = try auth()
+        for target in targets { _ = try auth(for: target) }
+        for name in tokenFiles.keys {
+            try require(
+                targets.contains { sameName($0.name, name) },
+                "github.token_files: \(name.debugDescription) is not in the repository list")
+        }
+        try require(
+            Set(tokenFiles.keys.map { $0.lowercased() }).count == tokenFiles.count,
+            "github.token_files: contains a repository twice")
         switch (target.repository, runnerGroup) {
         case (.some, .some):
             throw Failure("github.runner_group: only valid for an organization URL")
         case (nil, nil):
             throw Failure("github.runner_group: required for an organization URL")
-        case (nil, let group?) where group.lowercased() == Config.defaultGroup:
+        case (nil, _) where usesDefaultGroup:
             try require(
                 allowDefaultGroup,
                 "github.runner_group: every repository can use the default group, "
@@ -332,8 +375,8 @@ extension Config.GitHub {
         for name in allowedRepositories {
             let parts = name.split(separator: "/", omittingEmptySubsequences: false)
             try require(
-                parts.count == 2 && parts[0].lowercased() == target.owner.lowercased()
-                    && isName(parts[1]),
+                parts.count == 2 && isName(parts[1])
+                    && targets.contains { sameName($0.owner, String(parts[0])) },
                 "github.allowed_repositories: \(name.debugDescription) must be "
                     + "\"\(target.owner)/<repository>\"")
         }
@@ -344,21 +387,30 @@ extension Config.GitHub {
         }
     }
 
-    public static func isOrganization(_ urls: [String]) -> Bool {
-        var github = Self()
-        github.urls = urls
-        return (try? github.targets()[0].repository == nil) ?? false
-    }
+    public var usesDefaultGroup: Bool { runnerGroup?.lowercased() == Config.defaultGroup }
 
     public var repositories: [Snapshot.Repository] {
         ((try? targets()) ?? []).map { Snapshot.Repository($0, .disconnected) }
     }
 
-    func auth() throws -> Config.Auth {
-        switch (appClientID, installationID, privateKeyFile, tokenFile) {
+    public func ownTokenFile(for target: Config.Target) -> String? {
+        tokenFiles.first { sameName($0.key, target.name) }?.value
+    }
+
+    public mutating func setOwnTokenFile(_ file: String?, for name: String) {
+        tokenFiles = tokenFiles.filter { !sameName($0.key, name) }
+        tokenFiles[name] = file
+    }
+
+    func auth(for target: Config.Target) throws -> Config.Auth {
+        let own = ownTokenFile(for: target)
+        switch (appClientID, installationID, privateKeyFile, own ?? tokenFile) {
         case (nil, nil, nil, let file?):
-            try require(isAbsolute(file), "github.token_file: must be an absolute path")
+            let key = own == nil ? "token_file" : "token_files"
+            try require(isAbsolute(file), "github.\(key): must be an absolute path")
             return .token(file: file)
+        case (nil, nil, nil, nil) where !tokenFiles.isEmpty:
+            throw Failure("github.token_files: \(target.name) has no token")
         case (let clientID?, let installationID?, let keyFile?, nil):
             try require(!clientID.isEmpty, "github.app_client_id: must not be empty")
             try require(installationID > 0, "github.installation_id: must be positive")
@@ -371,15 +423,27 @@ extension Config.GitHub {
         }
     }
 
-    func targets() throws -> [Config.Target] {
-        let targets = try urls.map(Self.target)
+    /// Accepts a URL, "owner/repository" or the name of an organization.
+    public static func target(typed text: String) throws -> Config.Target {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        if text.contains("://") { return try target(text) }
+        let path = text.hasPrefix("github.com/") ? String(text.dropFirst(11)) : text
+        return try target("https://github.com/\(path)")
+    }
+
+    public func targets() throws -> [Config.Target] {
+        let targets = try urls.map { try Self.target($0) }
         guard let first = targets.first else { throw Failure("github.urls: must not be empty") }
         try require(
             targets.count == 1 || targets.allSatisfy { $0.repository != nil },
             "github.urls: several URLs must all point to repositories")
         try require(
-            targets.allSatisfy { $0.origin == first.origin && sameName($0.owner, first.owner) },
-            "github.urls: all repositories must have the same owner, a token covers only one")
+            targets.allSatisfy { $0.origin == first.origin },
+            "github.urls: all repositories must be on the same server")
+        let sharing = targets.filter { ownTokenFile(for: $0) == nil }
+        try require(
+            sharing.allSatisfy { sameName($0.owner, sharing[0].owner) },
+            "github.urls: repositories that share a token must have the same owner")
         try require(
             Set(targets.map { $0.name.lowercased() }).count == targets.count,
             "github.urls: contains a repository twice")
@@ -398,8 +462,10 @@ extension Config.GitHub {
             (1...2).contains(parts.count) && parts.allSatisfy(isName)
             && !(parts.count == 2 && parts[0].lowercased() == "enterprises")
         try require(valid, "github.url: must point to one organization or one repository")
+        let repository = parts.count == 2 ? String(parts[1]) : nil
         return Config.Target(
-            owner: String(parts[0]), repository: parts.count == 2 ? String(parts[1]) : nil,
+            owner: String(parts[0]),
+            repository: repository.map { $0.hasSuffix(".git") ? String($0.dropLast(4)) : $0 },
             host: host, port: url.port == 443 ? nil : url.port)
     }
 }
@@ -413,7 +479,7 @@ extension Config.Runner {
         try require(
             parts.count == 3
                 && parts.allSatisfy {
-                    !$0.isEmpty && $0.utf8.allSatisfy { (0x30...0x39).contains($0) }
+                    !$0.isEmpty && $0.utf8.allSatisfy(isDigit)
                 },
             "runner.version: must look like 2.339.1")
         try require(isSHA256(sha256), "runner.sha256: must be 64 lowercase hex digits")
@@ -479,6 +545,8 @@ func sameName(_ a: String, _ b: String) -> Bool {
     return a.utf8.count == b.utf8.count && zip(a.utf8, b.utf8).allSatisfy { lower($0) == lower($1) }
 }
 
+func isDigit(_ byte: UInt8) -> Bool { (0x30...0x39).contains(byte) }
+
 func isAlphanumeric(_ byte: UInt8) -> Bool {
     switch byte {
     case 0x30...0x39, 0x41...0x5A, 0x61...0x7A: true
@@ -494,7 +562,7 @@ func isName(_ text: some StringProtocol) -> Bool {
 
 private func isSHA256(_ text: String) -> Bool {
     text.utf8.count == 64
-        && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+        && text.utf8.allSatisfy { isDigit($0) || (0x61...0x66).contains($0) }
 }
 
 private func isAbsolute(_ path: String) -> Bool {

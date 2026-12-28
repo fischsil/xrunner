@@ -124,7 +124,6 @@ struct Message: Sendable {
     var id = 0
     var statistics: Statistics?
     var events: [JobEvent] = []
-
 }
 
 extension Message {
@@ -228,10 +227,12 @@ actor GitHub: RunnerAPI {
     private var pendingLogin: Login?
 
     static func all(_ config: Config) throws -> [GitHub] {
-        let credentials = try Credentials.load(config.github.auth())
-        return try config.github.targets().map {
-            GitHub(
-                config, $0, credentials: credentials, api: apiBase($0), http: HTTP(),
+        try config.github.targets().map { target in
+            let credentials = try context(target.name) {
+                try Credentials.load(config.github.auth(for: target))
+            }
+            return GitHub(
+                config, target, credentials: credentials, api: apiBase(target), http: HTTP(),
                 retryBase: .seconds(1))
         }
     }
@@ -245,7 +246,7 @@ actor GitHub: RunnerAPI {
         self.http = http
         self.retryBase = retryBase
         self.target = target
-        group = config.github.runnerGroup
+        group = config.github.usesDefaultGroup ? nil : config.github.runnerGroup
         name = config.runner.name
     }
 
@@ -279,10 +280,7 @@ actor GitHub: RunnerAPI {
     }
 
     private func post(_ path: String, _ scheme: String, _ token: Secret) throws -> URLRequest {
-        var request = URLRequest(url: try makeURL(api + path))
-        request.httpMethod = "POST"
-        request.setValue("\(scheme) \(token.reveal())", forHTTPHeaderField: "Authorization")
-        return request
+        authorized("POST", try makeURL(api + path), token, scheme: scheme)
     }
 
     private func login() async throws -> Secret {
@@ -358,19 +356,17 @@ actor GitHub: RunnerAPI {
     ) async throws -> HTTP.Reply {
         let admin = try await connection()
         let items = ([("api-version", apiVersion)] + query).map { "\($0)=\(escaped($1))" }
-        var request = URLRequest(
-            url: try makeURL("\(admin.url)/\(path)?\(items.joined(separator: "&"))"))
-        request.httpMethod = method
+        var request = authorized(
+            method, try makeURL("\(admin.url)/\(path)?\(items.joined(separator: "&"))"),
+            token ?? admin.token)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(
-            "Bearer \((token ?? admin.token).reveal())", forHTTPHeaderField: "Authorization")
         if let body { request.httpBody = try JSONEncoder().encode(body) }
         return try await send(request)
     }
 
     private func find() async throws -> (group: Int, id: Int?) {
         var groupID = defaultGroupID
-        if let group, group.lowercased() != Config.defaultGroup {
+        if let group {
             let reply = try await request(
                 "GET", "_apis/runtime/runnergroups/", query: [("groupName", group)])
             let groups: List = try decode(reply.expect(200).body)
@@ -507,12 +503,9 @@ actor Session: JobQueue {
         var url = try URLComponents(string: state.messageQueueUrl)
             .orThrow("GitHub sent an invalid queue URL")
         change(&url)
-        var request = URLRequest(url: try url.url.orThrow("GitHub sent an invalid queue URL"))
-        request.httpMethod = method
-        request.setValue(
-            "Bearer \(state.messageQueueAccessToken.reveal())",
-            forHTTPHeaderField: "Authorization")
-        return request
+        return authorized(
+            method, try url.url.orThrow("GitHub sent an invalid queue URL"),
+            state.messageQueueAccessToken)
     }
 
     func next(after last: Int, capacity: Int) async throws -> Message? {
@@ -556,6 +549,15 @@ actor Session: JobQueue {
         _ = try await github.request("DELETE", "\(base)/sessions/\(escaped(state.sessionId))")
             .expect(204)
     }
+}
+
+private func authorized(
+    _ method: String, _ url: URL, _ token: Secret, scheme: String = "Bearer"
+) -> URLRequest {
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.setValue("\(scheme) \(token.reveal())", forHTTPHeaderField: "Authorization")
+    return request
 }
 
 private func escaped(_ text: String) -> String {

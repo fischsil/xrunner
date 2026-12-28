@@ -37,18 +37,52 @@ enum Credentials: Sendable {
     }
 }
 
-public enum CredentialFile {
-    public static func tokenPath(in directory: String) -> String { directory + "/token" }
-    public static func keyPath(in directory: String) -> String { directory + "/app.pem" }
+public struct NewCredentials: Equatable, Sendable {
+    public var token = ""
+    public var key: String?
+    public var tokens: [String: String] = [:]
 
-    public static func saveToken(_ text: String, in directory: String) throws {
-        let token = try Credentials.parseToken(text).reveal()
-        try SecureFile.replace(tokenPath(in: directory), token + "\n")
+    public init() {}
+
+    private static func tokens(in directory: String) -> String { "\(directory)/tokens" }
+
+    /// Writes nothing if one of the values is not valid.
+    public func save(_ config: Config, to path: String) throws {
+        let directory = (path as NSString).deletingLastPathComponent
+        var config = config
+        var files: [(path: String, text: String)] = []
+        if !token.isEmpty {
+            let file = "\(directory)/token"
+            files.append((file, try Credentials.parseToken(token).reveal() + "\n"))
+            config.github.tokenFile = file
+        }
+        for (name, token) in tokens where !token.isEmpty {
+            let file = "\(Self.tokens(in: directory))/\(name.lowercased())"
+            try context(name) {
+                files.append((file, try Credentials.parseToken(token).reveal() + "\n"))
+            }
+            config.github.setOwnTokenFile(file, for: name)
+        }
+        if let key {
+            _ = try RSAKey(pem: key)
+            let file = "\(directory)/app.pem"
+            files.append((file, key))
+            config.github.privateKeyFile = file
+        }
+        config = config.normalized()
+        try config.validate()
+        for file in files { try SecureFile.replace(file.path, file.text) }
+        try config.save(path)
     }
 
-    public static func saveKey(_ pem: String, in directory: String) throws {
-        _ = try RSAKey(pem: pem)
-        try SecureFile.replace(keyPath(in: directory), pem)
+    /// Call this only while no engine runs, it reads a token again for each login.
+    public static func removeUnusedTokens(_ config: Config, in directory: String) {
+        let root = tokens(in: directory)
+        let used = Set(config.github.tokenFiles.values)
+        let names = (try? FileManager.default.subpathsOfDirectory(atPath: root)) ?? []
+        for name in names where name.split(separator: "/").count == 2 {
+            if !used.contains("\(root)/\(name)") { unlink("\(root)/\(name)") }
+        }
     }
 }
 

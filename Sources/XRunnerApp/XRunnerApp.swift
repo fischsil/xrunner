@@ -15,8 +15,7 @@ struct XRunnerApp: App {
         MenuBarExtra {
             MenuContent().environment(delegate.model)
         } label: {
-            Image(systemName: delegate.model.status.symbol)
-                .accessibilityLabel("xrunner: \(delegate.model.status.title)")
+            MenuBarLabel().environment(delegate.model)
         }
     }
 }
@@ -33,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         if model.activity == .none { return .terminateNow }
-        if model.isBusy, model.activity == .running, !confirmStop(model) { return .terminateCancel }
+        if model.activity == .running, !confirmStop(model) { return .terminateCancel }
         model.stop { app.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
@@ -41,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 func confirmStop(_ model: AppModel) -> Bool {
+    guard model.isBusy else { return true }
     let alert = NSAlert()
     alert.messageText = "A job is running"
     alert.informativeText = "If you stop now, the job fails and its VM is destroyed."
@@ -51,6 +51,20 @@ func confirmStop(_ model: AppModel) -> Bool {
     return alert.runModal() == .alertFirstButtonReturn
 }
 
+struct MenuBarLabel: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let (symbol, text) = model.menuBar
+        HStack {
+            Image(systemName: symbol)
+            if let text { Text(verbatim: text).monospacedDigit() }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("xrunner: \(text ?? model.status.title)")
+    }
+}
+
 struct MenuContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -58,20 +72,32 @@ struct MenuContent: View {
     var body: some View {
         Text(model.status.title)
         ForEach(model.snapshot.vms) { vm in
-            Text(verbatim: "\(vm.phase.title): \(vm.job?.repository ?? vm.name)")
+            if let job = vm.job {
+                Button {
+                    if let log = job.log { model.openLogs.insert(log) }
+                    model.page = .overview
+                    openMain()
+                } label: {
+                    Text(verbatim: "\(job.name) (\(job.repository))")
+                }
+            } else {
+                Text(verbatim: "\(vm.phase.title): \(vm.name)")
+            }
         }
         Divider()
         RunButton()
-        Button("Open xrunner") {
-            openWindow(id: "main")
-            NSApp.activate()
-        }
+        Button("Open xrunner", action: openMain)
         Divider()
         // A quit from inside a main queue block would wait forever for the engine.
         Button("Quit xrunner") {
             NSApp.perform(#selector(NSApplication.terminate), with: nil, afterDelay: 0)
         }
         .keyboardShortcut("q")
+    }
+
+    private func openMain() {
+        openWindow(id: "main")
+        NSApp.activate()
     }
 }
 
@@ -85,7 +111,7 @@ struct RunButton: View {
                 .disabled(!model.isConfigured || model.activity == .checking)
         case .running:
             Button("Stop", systemImage: "stop.fill") {
-                if !model.isBusy || confirmStop(model) { model.stop() }
+                if confirmStop(model) { model.stop() }
             }
         case .stopping:
             Button("Stopping…", systemImage: "stop.fill") {}.disabled(true)

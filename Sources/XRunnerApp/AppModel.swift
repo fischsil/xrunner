@@ -16,6 +16,9 @@ final class AppModel {
     private static let maxLogLines = 2000
 
     var page = Page.overview
+    var settingsPane = SettingsPane.github
+    var draft = SettingsDraft(Config())
+    var openLogs: Set<String> = []
     let configPath: String
     private let enginePath: String
     private(set) var config = Config()
@@ -24,6 +27,7 @@ final class AppModel {
     private(set) var activity = Activity.none
     private(set) var snapshot = Snapshot()
     private var records: [JobRecord] = []
+    private var startedConfig: Config?
     private(set) var checkResult: Result<Void, Failure>?
     private(set) var problem: String?
     private(set) var log: [LogLine] = []
@@ -48,6 +52,7 @@ final class AppModel {
     }
 
     var directory: String { (configPath as NSString).deletingLastPathComponent }
+    var jobs: [Snapshot.Job] { snapshot.vms.filter { $0.phase == .busy }.compactMap(\.job) }
     var isBusy: Bool { snapshot.vms.contains { $0.phase == .busy } }
 
     var repositories: [Snapshot.Repository] {
@@ -68,6 +73,7 @@ final class AppModel {
         do {
             config = try Config.load(configPath)
             isConfigured = true
+            revert()
             Task { await loadHistory() }
         } catch {
             configProblem = "\(error)"
@@ -76,30 +82,38 @@ final class AppModel {
 
     private func loadHistory() async { records = await JobHistory.load(config) }
 
-    func save(_ draft: Config, token: String, key: String?) throws {
-        var draft = draft.normalized()
-        if !token.isEmpty { draft.github.tokenFile = CredentialFile.tokenPath(in: directory) }
-        if key != nil { draft.github.privateKeyFile = CredentialFile.keyPath(in: directory) }
-        try draft.validate()
-        if !token.isEmpty { try CredentialFile.saveToken(token, in: directory) }
-        if let key { try CredentialFile.saveKey(key, in: directory) }
-        try draft.save(configPath)
+    var hasChanges: Bool { draft != SettingsDraft(config) }
+    var needsRestart: Bool { activity == .running && startedConfig != config }
+
+    func revert() { draft = SettingsDraft(config) }
+
+    func save() throws {
+        let (next, credentials) = try draft.merged()
+        try credentials.save(next, to: configPath)
         loadConfig()
+        removeUnusedTokens()
+    }
+
+    private func removeUnusedTokens() {
+        guard isConfigured, activity == .none else { return }
+        NewCredentials.removeUnusedTokens(config, in: directory)
+    }
+
+    func restart() {
+        stop { self.start() }
     }
 
     func start() {
         guard activity == .none else { return }
         snapshot = Snapshot()
-        problem = nil
-        checkResult = nil
-        launch(["run", "--events"], as: .running)
+        removeUnusedTokens()
+        startedConfig = config
+        launch(.run, ["--events"], as: .running)
     }
 
     func check() {
         guard activity == .none else { return }
-        checkResult = nil
-        problem = nil
-        launch(["check"], as: .checking)
+        launch(.check, as: .checking)
     }
 
     func stop() {
@@ -116,11 +130,13 @@ final class AppModel {
 
     func clearLog() { log = [] }
 
-    private func launch(_ arguments: [String], as next: Activity) {
+    private func launch(_ action: Action, _ options: [String] = [], as next: Activity) {
         lastError = nil
+        problem = nil
+        checkResult = nil
         do {
             let child = try Child(
-                enginePath, ["--config", configPath] + arguments,
+                enginePath, ["--config", configPath, action.rawValue] + options,
                 environment: hostEnvironment(),
                 stdin: .pipe)
             self.child = child
@@ -156,11 +172,11 @@ final class AppModel {
         finish(kind, failure)
     }
 
-    private func finish(_ kind: Activity, _ failure: String?) {
+    private func finish(_ kind: Activity, _ failure: Child.Exit?) {
         child = nil
         if let token { ProcessInfo.processInfo.endActivity(token) }
         token = nil
-        let earlyStop = activity == .stopping && failure == "signal \(SIGTERM)"
+        let earlyStop = activity == .stopping && failure == .signal(SIGTERM)
         activity = .none
         let engineError = kind == .running ? snapshot.error : nil
         let text =
@@ -180,8 +196,8 @@ final class AppModel {
     }
 
     private func append(_ line: String) {
-        if line.hasPrefix("error: ") {
-            lastError = String(line.dropFirst(7))
+        if line.hasPrefix(Log.errorPrefix) {
+            lastError = String(line.dropFirst(Log.errorPrefix.count))
         } else if let start = lastError {
             lastError = "\(start)\n\(line)"
         }

@@ -8,6 +8,18 @@ public final class Child: Sendable {
         case null, pipe
     }
 
+    public enum Exit: Equatable, Sendable, CustomStringConvertible {
+        case signal(Int32)
+        case status(Int32)
+
+        public var description: String {
+            switch self {
+            case .signal(let number): "signal \(number)"
+            case .status(let code): "exit status \(code)"
+            }
+        }
+    }
+
     private let pid: pid_t
     public let stdin: Int32?
     public let stdout: Int32?
@@ -105,7 +117,7 @@ public final class Child: Sendable {
         status.withLock { if $0 == nil { _ = killpg(pid, SIGKILL) } }
     }
 
-    func waitKillingOnCancel() async -> String? {
+    func waitKillingOnCancel() async -> Exit? {
         await withTaskCancellationHandler {
             await wait()
         } onCancel: {
@@ -113,10 +125,11 @@ public final class Child: Sendable {
         }
     }
 
-    public func wait() async -> String? {
+    /// Returns nil after a successful exit.
+    public func wait() async -> Exit? {
         await exited.waitIgnoringCancellation()
         let code = status.withLock { $0 } ?? 0
-        if code & 0x7F != 0 { return "signal \(code & 0x7F)" }
-        return code == 0 ? nil : "exit status \(code >> 8 & 0xFF)"
+        if code & 0x7F != 0 { return .signal(code & 0x7F) }
+        return code == 0 ? nil : .status(code >> 8 & 0xFF)
     }
 }

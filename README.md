@@ -61,20 +61,23 @@ jobs:
 
 ## Install
 
-You need an Apple silicon Mac with macOS 26 or later, Tart 2.43 or later, Softnet 0.26 or later, and
-Xcode 26 or later.
+You need an Apple silicon Mac with macOS 26 or later, Tart 2.43 or later and Softnet 0.26 or later.
 
 ```bash
 brew install openai/tools/tart openai/tools/softnet
 softnet=$(realpath /opt/homebrew/bin/softnet)
 sudo chown root:wheel "$softnet" && sudo chmod 4755 "$softnet"
+```
 
+Do the `sudo` step again after each Softnet update.
+
+Then download the `.dmg` file from the [latest release](https://github.com/fischsil/xrunner/releases/latest),
+open it and move XRunner to Applications. You can also build the app, for this Mac only. This needs Xcode 26 or later:
+
+```bash
 scripts/build-app.sh                   # makes build/XRunner.app
 cp -R build/XRunner.app /Applications/
 ```
-
-Do the `sudo` step again after each Softnet update. The build is signed for this Mac only. For another
-Mac, set `CODESIGN_IDENTITY` to your Developer ID and notarize the app.
 
 The command line tool is in the app: `/Applications/XRunner.app/Contents/Helpers/xrunner`.
 
@@ -93,9 +96,9 @@ The command line tool is in the app: `/Applications/XRunner.app/Contents/Helpers
    remove `runner_group` from the config.
 
    A personal account has no runners for all its repositories. List the repositories in `github.urls`,
-   or select **Add Repository** in the app. They must have the same owner.
-3. Open the app, fill in **Settings** and save. The app stores the token or the key in a file with
-   mode 0600.
+   or add them in **Settings** in the app. Repositories that share a token must have the same owner.
+3. Open the app, fill in **Settings** and save. The app stores each token or key in a file with
+   mode 0600. **Create…** opens the token form on GitHub with the owner and the permission filled in.
 
 You can also write the config by hand. It is JSON, and it can contain comments. A save in the app
 removes the comments.
@@ -129,6 +132,8 @@ into the image. xrunner also accepts the Xcode license in the VM. It builds the 
 
 ### Several repositories
 
+- One token can serve all repositories of one owner (`github.token_file`). A repository can also have its own
+  token: select **Own token** in the app, or add it to `github.token_files`. Then the owners can differ.
 - They share the VM image and the limit `vm.max`. The next free slot goes to the repository with the
   fewest VMs.
 - Each VM belongs to one repository. A VM without a job gives up its slot when another repository waits.
@@ -143,6 +148,8 @@ into the image. xrunner also accepts the Xcode license in the VM. It builds the 
 In the app, select **Check** and then **Start**. The first start builds the VM image, and the download is
 large. You can close the window. The app stays in the menu bar and continues to run jobs. If you quit
 the app, it destroys the VMs first.
+
+The menu bar shows the current state, for example "Building", "Waiting" or the name of the running job. Select the job in the menu to open its log.
 
 **Overview** shows the connection to each repository and the job history: the result, the start time and
 the duration. The history keeps the newest 1000 jobs in

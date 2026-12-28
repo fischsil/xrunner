@@ -1,9 +1,8 @@
 import Foundation
 import Synchronization
 
-public struct Failure: Error, CustomStringConvertible, LocalizedError {
+public struct Failure: Error, CustomStringConvertible {
     public let description: String
-    public var errorDescription: String? { description }
 
     public init(_ description: String) {
         self.description = description
@@ -188,8 +187,6 @@ func unixNow() -> Int {
     Int(Date().timeIntervalSince1970)
 }
 
-func backoff(_ failures: Int, base: Duration = .seconds(5), max: Duration = .seconds(300))
-    -> Duration
-{
-    min(base * (1 << min(failures, 6)), max)
+func backoff(_ failures: Int, base: Duration = .seconds(5)) -> Duration {
+    min(base * (1 << min(failures, 6)), .seconds(300))
 }

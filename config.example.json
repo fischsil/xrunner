@@ -10,6 +10,8 @@
     "private_key_file": "/Users/you/Library/Application Support/xrunner/app.pem",
     // Option B: a fine-grained personal access token in a file with mode 0600.
     // "token_file": "/Users/you/Library/Application Support/xrunner/token",
+    // A repository can have its own token.
+    // "token_files": { "you/site": "/Users/you/Library/Application Support/xrunner/tokens/you/site" },
     // Give this group access only to private repositories that you trust.
     "runner_group": "macos",
     "allowed_repositories": ["your-org/app"]

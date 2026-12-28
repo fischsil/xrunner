@@ -118,9 +118,90 @@ private func several(_ names: String...) throws -> Config {
     config.github.allowedRepositories = ["me/one", "me/TWO"]
     try config.validate()
     config.github.urls[1] = "https://git.example.com/me/two"
-    #expect(message { try config.validate() }.contains("same owner"))
+    #expect(message { try config.validate() }.contains("same server"))
     let both = example.replacingOccurrences(of: "\"url\":", with: "\"urls\": [], \"url\":")
     #expect(message { try Config.parse(both) }.contains("either url or urls"))
+}
+
+private func withTokens(_ names: String...) throws -> Config {
+    var config = try several("me/one", "you/two")
+    config.github.appClientID = nil
+    config.github.installationID = nil
+    config.github.privateKeyFile = nil
+    config.github.tokenFile = "/shared"
+    for name in names { config.github.tokenFiles[name] = "/\(name)" }
+    return config
+}
+
+@Test func aRepositoryCanHaveItsOwnToken() throws {
+    var config = try withTokens("You/two")
+    try config.validate()
+    let targets = try config.github.targets()
+    #expect(try config.github.auth(for: targets[0]) == .token(file: "/shared"))
+    #expect(try config.github.auth(for: targets[1]) == .token(file: "/You/two"))
+    let directory = try TemporaryDirectory()
+    try config.save(directory.file("config.json"))
+    #expect(try Config.load(directory.file("config.json")) == config)
+
+    config.github.tokenFile = nil
+    #expect(message { try config.validate() }.contains("me/one has no token"))
+    config.github.urls.removeLast()
+    #expect(config.normalized().github.tokenFiles.isEmpty)
+    #expect(message { try withTokens().validate() }.contains("same owner"))
+    #expect(message { try withTokens("you/two", "x/y").validate() }.contains("not in the"))
+    #expect(message { try withTokens("you/two", "You/two").validate() }.contains("twice"))
+    config = try withTokens("you/two")
+    config.github.tokenFiles["you/two"] = "relative"
+    #expect(message { try config.validate() }.contains("absolute"))
+    config = try several("me/one", "me/two")
+    config.github.tokenFiles["me/two"] = "/t"
+    #expect(message { try config.validate() }.contains("either"))
+}
+
+@Test func savesAllTokensOrNone() throws {
+    let directory = try TemporaryDirectory()
+    let path = directory.file("config.json")
+    var new = NewCredentials()
+    new.token = "github_pat_shared"
+    new.tokens = ["You/two": "wrong"]
+    let config = try withTokens()
+    #expect(message { try new.save(config, to: path) }.contains("You/two"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+
+    new.tokens = ["You/two": " github_pat_own "]
+    try new.save(config, to: path)
+    var saved = try Config.load(path)
+    let file = try #require(try saved.github.ownTokenFile(for: saved.github.targets()[1]))
+    #expect(try Credentials.readToken(file).reveal() == "github_pat_own")
+    #expect(try directory.read("token") == "github_pat_shared\n")
+
+    NewCredentials.removeUnusedTokens(saved, in: directory.path)
+    #expect(FileManager.default.fileExists(atPath: file))
+    saved.github.tokenFiles = [:]
+    NewCredentials.removeUnusedTokens(saved, in: directory.path)
+    #expect(!FileManager.default.fileExists(atPath: file))
+    #expect(try directory.read("token") == "github_pat_shared\n")
+}
+
+@Test(arguments: [
+    ("me/app", "https://github.com/me/app"),
+    (" github.com/me/app.git ", "https://github.com/me/app"),
+    ("https://git.example.com/me/app/", "https://git.example.com/me/app"),
+    ("my-org", "https://github.com/my-org"),
+])
+func readsATypedRepository(text: String, url: String) throws {
+    #expect(try Config.GitHub.target(typed: text).url == url)
+}
+
+@Test func prefillsTheTokenForm() throws {
+    func form(_ text: String) throws -> String {
+        try #require(try Config.GitHub.target(typed: text).tokenForm).absoluteString
+    }
+    let url = try form("me/app")
+    #expect(url.hasPrefix("https://github.com/settings/personal-access-tokens/new?name=xrunner"))
+    #expect(url.contains("target_name=me&") && url.hasSuffix("&administration=write"))
+    #expect(try form("my-org").hasSuffix("&organization_self_hosted_runners=write"))
+    #expect(throws: Failure.self) { try Config.GitHub.target(typed: "a b/c") }
 }
 
 @Test func acceptsATokenFile() throws {
@@ -130,7 +211,7 @@ private func several(_ names: String...) throws -> Config {
     config.github.privateKeyFile = nil
     config.github.tokenFile = "/t"
     try config.validate()
-    #expect(try config.github.auth() == .token(file: "/t"))
+    #expect(try config.github.auth(for: config.github.targets()[0]) == .token(file: "/t"))
     config.github.tokenFile = "relative"
     #expect(throws: Failure.self) { try config.validate() }
 }

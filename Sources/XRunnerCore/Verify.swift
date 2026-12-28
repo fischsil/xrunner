@@ -45,34 +45,34 @@ private func runChecks(_ vms: some VMs, _ vm: String, _ boot: Duration, _ reache
         say("ok    guest resolves DNS and reaches https://github.com")
     }
 
-    let (listener, port) = try listenOnAllAddresses()
+    let (listener, port) = try openListener(on: IPv4(bits: 0))
     defer { close(listener) }
     var tested = 0
     var failures = 0
+    func report(_ blocked: Bool, _ path: String) {
+        say("\(blocked ? "ok   " : "FAIL ") \(path)")
+        failures += blocked ? 0 : 1
+    }
     for ip in Set(try hostAddresses() + [gateway]).sorted() {
         guard await connects(ip, port) else {
             say("skip  \(ip): the host cannot reach its own test port there")
             continue
         }
         let answer = try await vms.execute(vm, connect, ["\(ip)", "\(port)"], .none)
-        let blocked = answer.hasSuffix("blocked")
-        say("\(blocked ? "ok   " : "FAIL ") guest to host \(ip)")
+        report(answer.hasSuffix("blocked"), "guest to host \(ip)")
         tested += 1
-        failures += blocked ? 0 : 1
     }
     try require(tested > 0, "no host address could be tested")
 
-    let blocked = await !connects(guest, 22)
-    say("\(blocked ? "ok   " : "FAIL ") host to guest \(guest) port 22")
-    failures += blocked ? 0 : 1
+    report(await !connects(guest, 22), "host to guest \(guest) port 22")
     try require(failures == 0, "\(failures) isolation checks failed")
 }
 
-private func listenOnAllAddresses() throws -> (Int32, UInt16) {
+func openListener(on ip: IPv4) throws -> (Int32, UInt16) {
     let socket = socket(AF_INET, SOCK_STREAM, 0)
     guard socket >= 0 else { throw systemError("open a test port") }
     _ = fcntl(socket, F_SETFD, FD_CLOEXEC)
-    var address = IPv4(bits: 0).socketAddress
+    var address = ip.socketAddress
     var size = socklen_t(MemoryLayout<sockaddr_in>.size)
     let ready = withUnsafeMutablePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -113,5 +113,5 @@ func connects(_ ip: IPv4, _ port: UInt16) async -> Bool {
 }
 
 public func say(_ text: String) {
-    _ = writeAll(STDOUT_FILENO, Array("\(text)\n".utf8))
+    _ = writeAll(STDOUT_FILENO, "\(text)\n")
 }

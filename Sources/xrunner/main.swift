@@ -15,7 +15,7 @@ let usage = """
     """
 
 func printError(_ text: String) {
-    _ = writeAll(STDERR_FILENO, Array("\(text)\n".utf8))
+    _ = writeAll(STDERR_FILENO, "\(text)\n")
 }
 
 func fail(_ text: String) -> Never {
@@ -60,11 +60,7 @@ if events {
     // The app holds the other end of the pipe. The pipe also closes when the
     // app crashes, so the VMs never outlive it.
     Thread.detachNewThread {
-        var byte: UInt8 = 0
-        while true {
-            let count = read(STDIN_FILENO, &byte, 1)
-            if count == 0 || (count < 0 && errno != EINTR) { break }
-        }
+        while !readSome(STDIN_FILENO, 1).isEmpty {}
         stop.fire()
     }
 }
@@ -92,7 +88,7 @@ do {
     monitor.enter(.stopped)
 } catch {
     monitor.enter(.stopped, error: error)
-    printError("error: \(error)")
+    printError("\(Log.errorPrefix)\(error)")
     code = 1
 }
 monitor.flush()

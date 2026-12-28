@@ -61,9 +61,15 @@ final class Tart: VMs {
         binary = tools.tart
     }
 
+    private func spawn(
+        _ arguments: [String], stdin: Child.Stream = .null, output: Child.Stream = .pipe
+    ) throws -> Child {
+        try Child(binary, arguments, environment: environment, stdin: stdin, output: output)
+    }
+
     @discardableResult
     private func run(_ arguments: String...) async throws -> String {
-        let child = try Child(binary, arguments, environment: environment)
+        let child = try spawn(arguments)
         return try await drive(child, arguments[0], .none)
     }
 
@@ -85,8 +91,7 @@ final class Tart: VMs {
             let name: String
             enum CodingKeys: String, CodingKey { case name = "Name" }
         }
-        let child = try Child(
-            binary, ["list", "--source", "local", "--format", "json"], environment: environment)
+        let child = try spawn(["list", "--source", "local", "--format", "json"])
         return try await context("tart list") {
             let output = try await withLimit(.seconds(60)) { try await collect(child) }
             return try JSONDecoder().decode([Entry].self, from: output).map(\.name)
@@ -94,7 +99,7 @@ final class Tart: VMs {
     }
 
     func clone(_ source: String, to name: String) async throws {
-        let child = try Child(binary, ["clone", source, name], environment: environment)
+        let child = try spawn(["clone", source, name])
         let progress = Mutex(DownloadProgress())
         defer { onDownload(nil) }
         _ = try await drive(child, "clone", .none) { [onDownload] line in
@@ -122,7 +127,7 @@ final class Tart: VMs {
         let arguments =
             ["run"] + options
             + softnetArguments(network, host: try hostAddresses()) + [name]
-        let child = try Child(binary, arguments, environment: environment)
+        let child = try spawn(arguments)
         let exited = Latch()
         running.withLock { $0[name] = Running(child: child, exited: exited) }
         Task {
@@ -139,8 +144,7 @@ final class Tart: VMs {
 
     func waitReady(_ name: String) async throws {
         while true {
-            let child = try Child(
-                binary, ["exec", name, "/usr/bin/true"], environment: environment, output: .null)
+            let child = try spawn(["exec", name, "/usr/bin/true"], output: .null)
             let ready = try? await withLimit(.seconds(10)) {
                 try await drive(child, "exec", .none)
             }
@@ -156,16 +160,17 @@ final class Tart: VMs {
         var stdin = Child.Stream.pipe
         if case .none = input { stdin = .null } else { argv.append("-i") }
         argv += [name, "/bin/zsh", "-lc", script, "xrunner"] + arguments
-        let child = try Child(binary, argv, environment: environment, stdin: stdin)
+        let child = try spawn(argv, stdin: stdin)
         return try await drive(child, "exec", input)
     }
 
     func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
         async throws
     {
-        let child = try Child(
-            binary, ["exec", name, "/bin/zsh", "-lc", script], environment: environment)
-        try await context("tart exec") { try await follow(child) { drain($0, sink) } }
+        let child = try spawn(["exec", name, "/bin/zsh", "-lc", script])
+        try await context("tart exec") {
+            try await follow(child) { if let file = $0 { drain(file, sink) } }
+        }
     }
 
     func destroy(_ name: String) async throws {
@@ -203,15 +208,9 @@ func onThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     }
 }
 
-private func drain(_ file: Int32?, _ sink: ([UInt8]) -> Void) {
-    guard let file else { return }
-    defer { close(file) }
-    while case let chunk = readSome(file), !chunk.isEmpty { sink(chunk) }
-}
-
 private func readAll(_ file: Int32?) -> [UInt8] {
     var bytes: [UInt8] = []
-    drain(file) { if bytes.count < 16 << 20 { bytes += $0 } }
+    if let file { drain(file) { if bytes.count < 16 << 20 { bytes += $0 } } }
     return bytes
 }
 
@@ -260,8 +259,8 @@ private func drive(
 private func feed(_ stdin: Int32, _ input: Input) -> Bool {
     switch input {
     case .none: return true
-    case .secret(let secret): return writeAll(stdin, Array(secret.reveal().utf8))
-    case .text(let text): return writeAll(stdin, Array(text.utf8))
+    case .secret(let secret): return writeAll(stdin, secret.reveal())
+    case .text(let text): return writeAll(stdin, text)
     case .data(let bytes): return writeAll(stdin, bytes)
     }
 }

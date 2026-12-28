@@ -34,7 +34,7 @@ struct Subnet: CustomStringConvertible {
 
     init?(_ text: String) {
         let parts = text.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[1].utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+        guard parts.count == 2, parts[1].utf8.allSatisfy(isDigit),
             let address = IPv4(parts[0]), let prefix = Int(parts[1]), prefix <= 32
         else { return nil }
         self.address = address
