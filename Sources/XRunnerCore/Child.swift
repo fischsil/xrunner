@@ -125,7 +125,6 @@ public final class Child: Sendable {
         }
     }
 
-    /// Returns nil after a successful exit.
     public func wait() async -> Exit? {
         await exited.waitIgnoringCancellation()
         let code = status.withLock { $0 } ?? 0
