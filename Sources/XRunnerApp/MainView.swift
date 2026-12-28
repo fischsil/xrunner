@@ -118,7 +118,9 @@ private struct StatusRow: View {
                 Text(verbatim: status.detail)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                    .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
+                if let progress = status.progress { ProgressView(value: progress) }
             }
             Spacer()
             if status.isWorking { ProgressView().controlSize(.small) }

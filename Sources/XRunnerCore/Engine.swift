@@ -49,7 +49,10 @@ public struct Engine: Sendable {
         let lock = try lock(state)
         defer { close(lock) }
         ready()
-        let tart = try Tart(tools: config.tools, home: home, network: config.network)
+        let tart = try Tart(tools: config.tools, home: home, network: config.network) {
+            [monitor] download in
+            monitor.update { $0.download = download }
+        }
         defer { tart.killAll() }
         try await tart.destroyLeftovers(Self.ephemeral)
 

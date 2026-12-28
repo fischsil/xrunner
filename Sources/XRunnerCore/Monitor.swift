@@ -31,7 +31,13 @@ public struct Snapshot: Codable, Equatable, Sendable {
         public var id: String { job.id }
     }
 
+    public struct Download: Codable, Equatable, Sendable {
+        public var percent: Int
+        public var gigabytes: String
+    }
+
     public var stage = Stage.checking
+    public var download: Download?
     public var error: String?
     public var vms: [VM] = []
     public var recent: [FinishedJob] = []

@@ -32,8 +32,13 @@ final class Tart: VMs {
     private let environment: [String: String]
     private let network: Config.Network
     private let running = Mutex<[String: Running]>([:])
+    private let onDownload: @Sendable (Snapshot.Download?) -> Void
 
-    init(tools: Config.Tools, home: String, network: Config.Network) throws {
+    init(
+        tools: Config.Tools, home: String, network: Config.Network,
+        onDownload: @escaping @Sendable (Snapshot.Download?) -> Void = { _ in }
+    ) throws {
+        self.onDownload = onDownload
         let softnet = try realPath(tools.softnet, "softnet")
         let directory = (softnet as NSString).deletingLastPathComponent
         var environment = hostEnvironment()
@@ -79,7 +84,16 @@ final class Tart: VMs {
     }
 
     func clone(_ source: String, to name: String) async throws {
-        try await run("clone", source, name)
+        let child = try Child(binary, ["clone", source, name], environment: environment)
+        let progress = Mutex(DownloadProgress())
+        defer { onDownload(nil) }
+        _ = try await drive(child, "clone", .none) { [onDownload] line in
+            onDownload(
+                progress.withLock {
+                    $0.read(line)
+                    return $0.current
+                })
+        }
     }
 
     func resize(_ name: String, cpus: Int, memoryMB: Int) async throws {
@@ -189,8 +203,11 @@ func collect(_ child: Child) async throws -> Data {
     return Data(out)
 }
 
-private func drive(_ child: Child, _ operation: String, _ input: Input) async throws -> String {
-    let output = OutputPump(operation, child.stdout)
+private func drive(
+    _ child: Child, _ operation: String, _ input: Input,
+    onLine: (@Sendable (String) -> Void)? = nil
+) async throws -> String {
+    let output = OutputPump(operation, child.stdout, onLine)
     let errors = OutputPump(operation, child.stderr)
     if let stdin = child.stdin {
         Thread.detachNewThread {
@@ -230,8 +247,10 @@ private final class OutputPump: Sendable {
     let done = Latch()
     private let log: Mutex<OutputLog>
 
-    init(_ operation: String, _ file: Int32?) {
-        log = Mutex(OutputLog(operation))
+    init(
+        _ operation: String, _ file: Int32?, _ onLine: (@Sendable (String) -> Void)? = nil
+    ) {
+        log = Mutex(OutputLog(operation, onLine))
         guard let file else {
             done.fire()
             return
@@ -251,18 +270,35 @@ private final class OutputPump: Sendable {
     }
 }
 
+/// Reads the lines that `tart clone` prints while it downloads an image.
+struct DownloadProgress {
+    private(set) var current: Snapshot.Download?
+
+    mutating func read(_ line: String) {
+        if let match = line.wholeMatch(of: /pulling disk \(([0-9.]{1,8}) GB compressed\)\.\.\./) {
+            current = .init(percent: 0, gigabytes: String(match.1))
+        } else if let match = line.wholeMatch(of: /([0-9]{1,3})%/), let percent = Int(match.1) {
+            current?.percent = min(percent, 100)
+        } else if line.hasPrefix("pulling NVRAM") {
+            current = nil
+        }
+    }
+}
+
 struct OutputLog {
     static let maxLine = 512
     static let maxTail = 1024
     static let maxLogged = 256 << 10
 
     private let operation: String
+    private let onLine: (@Sendable (String) -> Void)?
     private(set) var line: [UInt8] = []
     private(set) var tail: [UInt8] = []
     private(set) var logged = 0
 
-    init(_ operation: String) {
+    init(_ operation: String, _ onLine: (@Sendable (String) -> Void)? = nil) {
         self.operation = operation
+        self.onLine = onLine
     }
 
     mutating func push(_ bytes: [UInt8]) {
@@ -279,6 +315,7 @@ struct OutputLog {
     mutating func endLine() {
         let text = printable(String(decoding: line, as: UTF8.self))
         line = []
+        onLine?(text)
         if text.isEmpty || logged >= Self.maxLogged { return }
         logged += text.utf8.count
         let limited = logged >= Self.maxLogged

@@ -106,6 +106,22 @@ import Testing
         #expect(text.split(separator: "\n").count { $0.hasPrefix("your-org: ") } == 2)
     }
 
+    @Test func showsTheDownloadProgress() async throws {
+        let tart = try TartRig()
+        let config = try tart.engineConfig()
+        try SecureFile.privateDirectory(tart.directory.file("state/tart"))
+        try tart.directory.write("state/tart/slow", "")
+        let monitor = Monitor()
+        let engine = Engine(config, monitor: monitor, stop: Latch())
+        let run = Task { try await engine.prepared(.bake) }
+        try await eventually { monitor.snapshot.download?.percent == 42 }
+        #expect(monitor.snapshot.stage == .preparing)
+        #expect(monitor.snapshot.download?.gigabytes == "25.3")
+        try FileManager.default.removeItem(atPath: tart.directory.file("state/tart/slow"))
+        try await run.value
+        #expect(monitor.snapshot.download == nil)
+    }
+
     @Test func aStopDuringTheBakeRemovesTheDraft() async throws {
         let tart = try TartRig()
         let config = try tart.engineConfig()

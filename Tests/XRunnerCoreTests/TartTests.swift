@@ -10,7 +10,9 @@ let fakeTart = #"""
     case "$1" in
     --version) echo 2.43.0;;
     list) printf '['; sep=; for f in "$TART_HOME"/vm/*; do [ -e "$f" ] && printf '%s{"Name":"%s"}' "$sep" "${f##*/}" && sep=,; done; echo ']';;
-    clone) mkdir -p "$TART_HOME/vm"; touch "$TART_HOME/vm/$3";;
+    clone) case "$2" in ghcr.io/*) printf 'pulling disk (25.3 GB compressed)...\n0%%\n42%%\n';; esac
+      while [ -e "$TART_HOME/slow" ]; do sleep 0.05; done
+      mkdir -p "$TART_HOME/vm"; touch "$TART_HOME/vm/$3";;
     rename) mv "$TART_HOME/vm/$2" "$TART_HOME/vm/$3";;
     run) echo $$ > "$TART_HOME/pid"; trap '' INT; while :; do sleep 0.1; done;;
     stop) [ -e "$TART_HOME/ignore-stop" ] || kill -9 "$(cat "$TART_HOME/pid")";;
@@ -84,6 +86,20 @@ func failure(_ body: () async throws -> some Any) async -> String {
         }
         #expect(run.contains("--net-softnet-block=in 0.0.0.0/0,out @host"))
         #expect(!run.contains("--dir"))
+    }
+
+    @Test func readsTheDownloadProgress() {
+        var progress = DownloadProgress()
+        func read(_ line: String) -> Snapshot.Download? {
+            progress.read(line)
+            return progress.current
+        }
+        #expect(read("7%") == nil)
+        #expect(read("pulling disk (25.3 GB compressed)...")?.percent == 0)
+        #expect(read("42%") == .init(percent: 42, gigabytes: "25.3"))
+        #expect(read("999%")?.percent == 100)
+        #expect(read("another line 5%")?.percent == 100)
+        #expect(read("pulling NVRAM...") == nil)
     }
 
     @Test func killsAVMThatIgnoresStop() async throws {

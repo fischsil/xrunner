@@ -7,6 +7,7 @@ struct Status {
     let symbol: String
     let color: Color
     var isWorking = false
+    var progress: Double?
 }
 
 extension AppModel {
@@ -43,10 +44,17 @@ extension AppModel {
                 title: "Starting", detail: "Checking the host tools",
                 symbol: "circle.dotted", color: .blue, isWorking: true)
         case .preparing:
-            Status(
-                title: "Preparing the VM image",
-                detail: "The first download is large. Logs show the progress.",
-                symbol: "square.and.arrow.down", color: .blue, isWorking: true)
+            if let download = snapshot.download {
+                Status(
+                    title: "Downloading the VM image",
+                    detail: "\(download.percent)% of \(download.gigabytes) GB",
+                    symbol: "square.and.arrow.down", color: .blue,
+                    progress: Double(download.percent) / 100)
+            } else {
+                Status(
+                    title: "Preparing the VM image", detail: "This can take some minutes.",
+                    symbol: "shippingbox", color: .blue, isWorking: true)
+            }
         case .connecting:
             Status(
                 title: "Connecting to GitHub", detail: config.github.urls.joined(separator: "\n"),
