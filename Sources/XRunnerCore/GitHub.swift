@@ -205,7 +205,7 @@ actor GitHub: RunnerAPI {
 
     private let http: HTTP
     private let api: String
-    private let target: Config.Target
+    nonisolated let target: Config.Target
     private let group: String?
     private let name: String
     private let credentials: Credentials
@@ -214,21 +214,24 @@ actor GitHub: RunnerAPI {
     private var admin: Admin?
     private var pendingLogin: Login?
 
-    init(_ config: Config) throws {
-        let target = try config.github.target()
-        try self.init(
-            config, credentials: Credentials.load(config.github.auth()),
-            api: apiBase(target), http: HTTP(), retryBase: .seconds(1))
+    static func all(_ config: Config) throws -> [GitHub] {
+        let credentials = try Credentials.load(config.github.auth())
+        return try config.github.targets().map {
+            GitHub(
+                config, $0, credentials: credentials, api: apiBase($0), http: HTTP(),
+                retryBase: .seconds(1))
+        }
     }
 
     init(
-        _ config: Config, credentials: Credentials, api: String, http: HTTP, retryBase: Duration
-    ) throws {
+        _ config: Config, _ target: Config.Target, credentials: Credentials, api: String,
+        http: HTTP, retryBase: Duration
+    ) {
         self.credentials = credentials
         self.api = api
         self.http = http
         self.retryBase = retryBase
-        target = try config.github.target()
+        self.target = target
         group = config.github.runnerGroup
         name = config.runner.name
     }

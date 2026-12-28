@@ -129,6 +129,7 @@ final class FakeGitHub: RunnerAPI {
     let state = Mutex(State())
 
     var removed: [Int] { state.withLock { $0.removed } }
+    var created: Int { state.withLock { $0.next } }
 
     func createRunner(_ name: String) async throws -> JITRunner {
         state.withLock {

@@ -18,7 +18,7 @@ public struct Config: Codable, Equatable, Sendable {
     }
 
     public struct GitHub: Codable, Equatable, Sendable {
-        public var url = ""
+        public var urls: [String] = []
         public var appClientID: String?
         public var installationID: Int?
         public var privateKeyFile: String?
@@ -28,7 +28,7 @@ public struct Config: Codable, Equatable, Sendable {
         public var allowedRepositories: [String] = []
 
         enum CodingKeys: String, CodingKey, CaseIterable {
-            case url
+            case url, urls
             case appClientID = "app_client_id"
             case installationID = "installation_id"
             case privateKeyFile = "private_key_file"
@@ -98,7 +98,8 @@ public struct Config: Codable, Equatable, Sendable {
         let port: Int?
 
         var origin: String { "https://\(host)\(port.map { ":\($0)" } ?? "")" }
-        var url: String { "\(origin)/\(owner)\(repository.map { "/\($0)" } ?? "")" }
+        var name: String { owner + (repository.map { "/\($0)" } ?? "") }
+        var url: String { "\(origin)/\(name)" }
     }
 
     enum Auth: Equatable {
@@ -156,7 +157,12 @@ extension Config {
 extension Config.GitHub {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.strict(CodingKeys.self)
-        try c.readRequired(.url, into: &url)
+        if c.contains(.urls) {
+            try require(!c.contains(.url), "github: set either url or urls")
+            try c.readRequired(.urls, into: &urls)
+        } else {
+            urls = [try c.decode(String.self, forKey: .url)]
+        }
         try c.read(.appClientID, into: &appClientID)
         try c.read(.installationID, into: &installationID)
         try c.read(.privateKeyFile, into: &privateKeyFile)
@@ -164,6 +170,22 @@ extension Config.GitHub {
         try c.read(.runnerGroup, into: &runnerGroup)
         try c.read(.allowDefaultGroup, into: &allowDefaultGroup)
         try c.read(.allowedRepositories, into: &allowedRepositories)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if urls.count == 1 {
+            try c.encode(urls[0], forKey: .url)
+        } else {
+            try c.encode(urls, forKey: .urls)
+        }
+        try c.encodeIfPresent(appClientID, forKey: .appClientID)
+        try c.encodeIfPresent(installationID, forKey: .installationID)
+        try c.encodeIfPresent(privateKeyFile, forKey: .privateKeyFile)
+        try c.encodeIfPresent(tokenFile, forKey: .tokenFile)
+        try c.encodeIfPresent(runnerGroup, forKey: .runnerGroup)
+        try c.encode(allowDefaultGroup, forKey: .allowDefaultGroup)
+        try c.encode(allowedRepositories, forKey: .allowedRepositories)
     }
 }
 
@@ -242,10 +264,24 @@ extension Config {
 
     var stateRoot: String { stateDirectory ?? Self.defaultDirectory }
 
+    /// Clears the settings that are not valid for the kind of the GitHub URLs.
+    public func normalized() -> Self {
+        var next = self
+        if !GitHub.isOrganization(github.urls) {
+            next.github.runnerGroup = nil
+            next.github.allowedRepositories = []
+        }
+        if github.urls.count > 1 { next.vm.warm = 0 }
+        return next
+    }
+
     public func validate() throws {
         try github.validate()
         try runner.validate()
         try vm.validate()
+        try require(
+            vm.warm == 0 || github.urls.count == 1,
+            "vm.warm: must be 0 with several repositories, a VM belongs to one repository")
         try network.validate()
         try require(isAbsolute(tools.tart), "tools.tart: must be an absolute path")
         try require(
@@ -273,7 +309,8 @@ extension Config {
 
 extension Config.GitHub {
     fileprivate func validate() throws {
-        let target = try target()
+        let targets = try targets()
+        let target = targets[0]
         _ = try auth()
         switch (target.repository, runnerGroup) {
         case (.some, .some):
@@ -295,10 +332,17 @@ extension Config.GitHub {
                 "github.allowed_repositories: \(name.debugDescription) must be "
                     + "\"\(target.owner)/<repository>\"")
         }
+        for target in targets where target.repository != nil && !allowedRepositories.isEmpty {
+            try require(
+                allowedRepositories.contains { sameName($0, target.name) },
+                "github.allowed_repositories: must contain \(target.name), or be empty")
+        }
     }
 
-    public var isRepository: Bool {
-        (try? target().repository) != nil
+    public static func isOrganization(_ urls: [String]) -> Bool {
+        var github = Self()
+        github.urls = urls
+        return (try? github.targets()[0].repository == nil) ?? false
     }
 
     func auth() throws -> Config.Auth {
@@ -318,7 +362,22 @@ extension Config.GitHub {
         }
     }
 
-    func target() throws -> Config.Target {
+    func targets() throws -> [Config.Target] {
+        let targets = try urls.map(Self.target)
+        guard let first = targets.first else { throw Failure("github.urls: must not be empty") }
+        try require(
+            targets.count == 1 || targets.allSatisfy { $0.repository != nil },
+            "github.urls: several URLs must all point to repositories")
+        try require(
+            targets.allSatisfy { $0.origin == first.origin && sameName($0.owner, first.owner) },
+            "github.urls: all repositories must have the same owner, a token covers only one")
+        try require(
+            Set(targets.map { $0.name.lowercased() }).count == targets.count,
+            "github.urls: contains a repository twice")
+        return targets
+    }
+
+    private static func target(_ url: String) throws -> Config.Target {
         guard let url = URLComponents(string: url), url.scheme?.lowercased() == "https",
             let host = url.percentEncodedHost?.lowercased(), !host.isEmpty,
             host.utf8.allSatisfy({ isAlphanumeric($0) || $0 == 0x2E || $0 == 0x2D }),
@@ -401,6 +460,11 @@ extension Config.Network {
             !blockInternet || !allow.isEmpty,
             "network.block_internet: needs network.allow entries that include GitHub")
     }
+}
+
+func sameName(_ a: String, _ b: String) -> Bool {
+    func lower(_ byte: UInt8) -> UInt8 { (0x41...0x5A).contains(byte) ? byte + 32 : byte }
+    return a.utf8.count == b.utf8.count && zip(a.utf8, b.utf8).allSatisfy { lower($0) == lower($1) }
 }
 
 func isAlphanumeric(_ byte: UInt8) -> Bool {

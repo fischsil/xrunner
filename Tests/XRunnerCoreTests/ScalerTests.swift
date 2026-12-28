@@ -6,6 +6,7 @@ import Testing
 private struct Rig {
     let vms = FakeVMs()
     let github = FakeGitHub()
+    let second = FakeGitHub()
     let queue = FakeQueue()
     let monitor = Monitor()
     let time = TestTime()
@@ -16,14 +17,16 @@ private struct Rig {
             image: "image-1", max: max, warm: warm, bootTimeout: .seconds(300),
             idleTimeout: .seconds(3600), jobTimeout: .seconds(7200),
             allowedRepositories: ["org/app"], origin: "https://github.com")
-        scaler = Scaler(settings, vms: vms, github: github, monitor: monitor, time: time)
+        scaler = Scaler(
+            settings, vms: vms, githubs: [github, second], monitor: monitor, time: time)
     }
 
     var phases: [Snapshot.Phase] { monitor.snapshot.vms.map(\.phase) }
 
-    func send(_ assigned: Int, _ events: [JobEvent] = []) async throws {
+    func send(_ assigned: Int, _ events: [JobEvent] = [], from source: Int = 0) async throws {
         let statistics = Statistics(assignedJobs: assigned)
-        try await scaler.handle(queue, Message(id: 1, statistics: statistics, events: events))
+        let message = Message(id: 1, statistics: statistics, events: events)
+        try await scaler.handle(queue, message, from: source)
     }
 
     func startVM() async throws -> String {
@@ -277,6 +280,77 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         rig.vms.finishJob(vm)
         try await rig.gone()
         #expect(rig.monitor.snapshot.recent.map(\.result) == ["succeeded"])
+    }
+
+    @Test func aBusyRepositoryDoesNotStarveAnother() async throws {
+        let rig = Rig(1)
+        var vm = try await rig.startVM()
+        try await rig.send(5, [.started(job(vm))])
+        try await rig.send(5, from: 1)
+        for (source, first, second) in [(1, 1, 1), (0, 2, 1), (1, 2, 2)] {
+            rig.vms.finishJob(vm)
+            try await eventually { !rig.vms.names.contains(vm) }
+            await rig.scaler.polled(1 - source)
+            vm = try await rig.idleVM(after: vm)
+            #expect(rig.github.created == first && rig.second.created == second)
+            try await rig.send(5, [.started(job(vm))], from: source)
+        }
+    }
+
+    @Test func anIdleVMGivesWayToAnotherRepository() async throws {
+        let rig = Rig(1)
+        let vm = try await rig.startVM()
+        try await rig.send(1, from: 1)
+        try await settle()
+        #expect(rig.vms.names == [vm])
+        try await rig.send(0)
+        #expect(try await rig.idleVM(after: vm) != vm)
+        #expect(rig.github.removed == [1] && rig.second.removed.isEmpty)
+        #expect(rig.second.created == 1)
+    }
+
+    @Test func aBusyVMKeepsItsSlot() async throws {
+        let rig = Rig(1)
+        rig.github.state.withLock { $0.busy = true }
+        let vm = try await rig.startVM()
+        try await rig.send(0)
+        try await rig.send(1, from: 1)
+        try await eventually { rig.phases == [.busy] }
+        try await rig.send(1, from: 1)
+        try await settle()
+        #expect(rig.vms.names == [vm] && rig.second.created == 0)
+    }
+
+    @Test func aBrokenRepositoryDoesNotBlockAnother() async throws {
+        let rig = Rig(1)
+        rig.vms.set { $0.failClone = true }
+        try await rig.send(1)
+        try await rig.gone()
+        rig.vms.set { $0.failClone = false }
+        try await rig.send(1, from: 1)
+        _ = try await rig.idleVM()
+        #expect(rig.github.created == 0 && rig.second.created == 1)
+    }
+
+    @Test func anOldJobCountStartsNoExtraVM() async throws {
+        let rig = Rig(2)
+        let vm = try await rig.startVM()
+        try await rig.send(1, [.started(job(vm))])
+        rig.vms.finishJob(vm)
+        try await rig.gone()
+        try await rig.send(1, from: 1)
+        _ = try await rig.idleVM()
+        try await settle()
+        #expect(rig.github.created == 1 && rig.second.created == 1)
+        await rig.scaler.polled(0)
+        try await eventually { rig.github.created == 2 }
+
+        await rig.scaler.disconnected(0)
+        for name in rig.vms.names { rig.vms.crash(name) }
+        try await rig.gone()
+        await rig.scaler.polled(1)
+        try await settle()
+        #expect(rig.vms.names.isEmpty)
     }
 
     @Test func linksOnlyPlainRepositoryNames() async throws {

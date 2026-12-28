@@ -62,7 +62,7 @@ final class AppModel {
     }
 
     func save(_ draft: Config, token: String, key: String?) throws {
-        var draft = draft
+        var draft = draft.normalized()
         if !token.isEmpty { draft.github.tokenFile = CredentialFile.tokenPath(in: directory) }
         if key != nil { draft.github.privateKeyFile = CredentialFile.keyPath(in: directory) }
         try draft.validate()

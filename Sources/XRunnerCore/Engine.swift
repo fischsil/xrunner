@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum Action: String, CaseIterable, Sendable {
     case check, bake, verify, run, unregister
@@ -11,15 +12,15 @@ public struct Engine: Sendable {
     let config: Config
     let monitor: Monitor
     let stop: Latch
-    let connect: @Sendable (Config) throws -> GitHub
+    let connect: @Sendable (Config) throws -> [GitHub]
 
     public init(_ config: Config, monitor: Monitor, stop: Latch) {
-        self.init(config, monitor: monitor, stop: stop) { try GitHub($0) }
+        self.init(config, monitor: monitor, stop: stop) { try GitHub.all($0) }
     }
 
     init(
         _ config: Config, monitor: Monitor, stop: Latch,
-        connect: @escaping @Sendable (Config) throws -> GitHub
+        connect: @escaping @Sendable (Config) throws -> [GitHub]
     ) {
         self.config = config
         self.monitor = monitor
@@ -29,7 +30,9 @@ public struct Engine: Sendable {
 
     /// `ready` runs before the first VM can exist. After it, a signal must fire `stop`.
     public func execute(_ action: Action, ready: () -> Void) async throws {
-        if action == .unregister { return try await connect(config).unregister() }
+        if action == .unregister {
+            return try await each(connect(config)) { try await $0.unregister() }
+        }
         try await Doctor.check(config)
         try await prepared(action, ready: ready)
     }
@@ -39,7 +42,7 @@ public struct Engine: Sendable {
         let (home, cache) = ("\(state)/tart", "\(state)/cache")
         for directory in [state, home, cache] { try SecureFile.privateDirectory(directory) }
         if action == .check {
-            try await connect(config).check()
+            try await each(connect(config)) { try await $0.check() }
             return say("ok")
         }
 
@@ -93,23 +96,38 @@ public struct Engine: Sendable {
 
     private func serve(_ tart: Tart, _ image: String) async throws {
         monitor.enter(.connecting)
-        let github = try connect(config)
-        guard let id = try await untilStopped({ try await github.register() }) else { return }
-        Log.info("scale set is ready name=\(config.runner.name) id=\(id)")
+        let githubs = try connect(config)
+        guard
+            try await untilStopped({ [config] in
+                try await each(githubs) { github in
+                    let id = try await github.register()
+                    Log.info(
+                        "scale set is ready name=\(config.runner.name) id=\(id) "
+                            + "github=\(github.target.name)")
+                }
+            }) != nil
+        else { return }
         let settings = Scaler.Settings(
             image: image, max: config.vm.max, warm: config.vm.warm,
             bootTimeout: config.vm.bootTimeout, idleTimeout: config.vm.idleTimeout,
             jobTimeout: config.vm.jobTimeout,
             allowedRepositories: config.github.allowedRepositories,
-            origin: try config.github.target().origin)
-        let scaler = Scaler(settings, vms: tart, github: github, monitor: monitor)
-        await keepListening(github, scaler)
+            origin: githubs[0].target.origin)
+        let scaler = Scaler(settings, vms: tart, githubs: githubs, monitor: monitor)
+        let connections = Connections(githubs.map(\.target.name), monitor)
+        await withTaskGroup { group in
+            for (source, github) in githubs.enumerated() {
+                group.addTask { await keepListening(github, source, scaler, connections) }
+            }
+        }
         Log.info("shutting down")
         monitor.enter(.stopping)
         try await scaler.shutdown(limit: Self.shutdownLimit)
     }
 
-    private func keepListening(_ github: GitHub, _ scaler: Scaler) async {
+    private func keepListening(
+        _ github: GitHub, _ source: Int, _ scaler: Scaler, _ connections: Connections
+    ) async {
         let owner = hostName()
         let time = SystemTime()
         var failures = 0
@@ -121,34 +139,90 @@ public struct Engine: Sendable {
                         try await github.openSession(owner: owner)
                     })
                 else { return }
-                monitor.enter(.waiting)
+                connections.set(source, .open)
                 defer {
                     do { try await withLimit(.seconds(10)) { try await session.close() } } catch {
                         Log.warn("cannot close the message session: \(error)")
                     }
                 }
-                _ = try await untilStopped { try await listen(session, scaler) }
+                _ = try await untilStopped { try await listen(session, source, scaler) }
             } catch {
                 failures = time.now() - begin > .seconds(300) ? 0 : failures + 1
                 let wait = backoff(failures)
-                monitor.enter(.reconnecting, error: error)
-                Log.warn("lost the message session retry_in=\(wait): \(error)")
+                await scaler.disconnected(source)
+                connections.set(source, .lost("\(error)"))
+                Log.warn(
+                    "lost the message session github=\(github.target.name) retry_in=\(wait): "
+                        + "\(error)")
                 _ = try? await untilStopped { try await time.sleep(for: wait) }
             }
         }
     }
 
-    private func listen(_ session: Session, _ scaler: Scaler) async throws {
-        try await scaler.handle(session, Message(statistics: await session.statistics))
+    private func listen(_ session: Session, _ source: Int, _ scaler: Scaler) async throws {
+        let first = Message(statistics: await session.statistics)
+        try await scaler.handle(session, first, from: source)
         Log.info("waiting for jobs")
         var last = 0
         while true {
             if let message = try await session.next(after: last, capacity: config.vm.max) {
                 last = message.id
-                try await scaler.handle(session, message)
+                try await scaler.handle(session, message, from: source)
                 try await session.acknowledge(last)
             } else {
-                await scaler.converge()
+                await scaler.polled(source)
+            }
+        }
+    }
+}
+
+private func each(
+    _ githubs: [GitHub], _ body: @escaping @Sendable (GitHub) async throws -> Void
+) async throws {
+    let problems = await withTaskGroup { group -> [(Int, String)] in
+        for (index, github) in githubs.enumerated() {
+            group.addTask { () -> (Int, String)? in
+                do {
+                    try await body(github)
+                    return nil
+                } catch { return (index, "\(github.target.name): \(error)") }
+            }
+        }
+        var problems: [(Int, String)] = []
+        for await case let problem? in group { problems.append(problem) }
+        return problems
+    }
+    let text = problems.sorted { $0.0 < $1.0 }.map(\.1).joined(separator: "\n")
+    try require(problems.isEmpty, text)
+}
+
+private final class Connections: Sendable {
+    enum State: Equatable {
+        case connecting, open
+        case lost(String)
+    }
+
+    private let names: [String]
+    private let monitor: Monitor
+    private let states: Mutex<[State]>
+
+    init(_ names: [String], _ monitor: Monitor) {
+        self.names = names
+        self.monitor = monitor
+        states = Mutex(names.map { _ in .connecting })
+    }
+
+    func set(_ index: Int, _ state: State) {
+        states.withLock { states in
+            states[index] = state
+            let problems = zip(names, states).compactMap { name, state -> String? in
+                guard case .lost(let problem) = state else { return nil }
+                return "\(name): \(problem)"
+            }
+            if !problems.isEmpty {
+                monitor.enter(.reconnecting, error: Failure(problems.joined(separator: "\n")))
+            } else if !states.contains(.connecting) {
+                monitor.enter(.waiting)
             }
         }
     }

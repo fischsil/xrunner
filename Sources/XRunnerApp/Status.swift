@@ -49,7 +49,7 @@ extension AppModel {
                 symbol: "square.and.arrow.down", color: .blue, isWorking: true)
         case .connecting:
             Status(
-                title: "Connecting to GitHub", detail: config.github.url,
+                title: "Connecting to GitHub", detail: config.github.urls.joined(separator: "\n"),
                 symbol: "network", color: .blue, isWorking: true)
         case .reconnecting:
             Status(

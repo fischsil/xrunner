@@ -43,7 +43,7 @@ func message(_ body: () throws -> Any) -> String {
     let config = try Config.parse(example)
     #expect(config.runner == Config.Runner())
     #expect(config.vm == Config.VM())
-    #expect(try config.github.target().owner == "your-org")
+    #expect(try config.github.targets()[0].owner == "your-org")
 }
 
 @Test func savesEverySetting() throws {
@@ -69,6 +69,58 @@ func message(_ body: () throws -> Any) -> String {
     let directory = try TemporaryDirectory()
     #expect(throws: Failure.self) { try Config().save(directory.file("config.json")) }
     #expect(!FileManager.default.fileExists(atPath: directory.file("config.json")))
+}
+
+private func several(_ names: String...) throws -> Config {
+    var config = try Config.parse(example)
+    config.github.urls = names.map { "https://github.com/\($0)" }
+    config.github.runnerGroup = nil
+    config.github.allowedRepositories = []
+    return config
+}
+
+@Test func savesSeveralRepositories() throws {
+    let directory = try TemporaryDirectory()
+    let path = directory.file("config.json")
+    let config = try several("me/one", "Me/two")
+    try config.save(path)
+    #expect(try Config.load(path) == config)
+    #expect(try config.github.targets().map(\.name) == ["me/one", "Me/two"])
+    try several("me/one").save(path)
+    #expect(try directory.read("config.json").contains("\"url\" : \"https://github.com/me/one\""))
+}
+
+@Test func normalizesOnlyWhatTheURLsForbid() throws {
+    var config = try Config.parse(example)
+    config.vm.warm = 1
+    #expect(config.normalized() == config)
+    config.github.urls = ["https://github.com/me/one"]
+    var next = config.normalized()
+    #expect(next.github.runnerGroup == nil && next.github.allowedRepositories.isEmpty)
+    #expect(next.vm.warm == 1)
+    config.github.urls.append("https://github.com/me/two")
+    next = config.normalized()
+    #expect(next.vm.warm == 0)
+    try next.validate()
+}
+
+@Test func rejectsUnsafeRepositoryLists() throws {
+    #expect(message { try several().validate() }.contains("must not be empty"))
+    #expect(message { try several("me/one", "me").validate() }.contains("point to repositories"))
+    #expect(message { try several("me/one", "you/two").validate() }.contains("same owner"))
+    #expect(message { try several("me/one", "Me/ONE").validate() }.contains("twice"))
+    var config = try several("me/one", "me/two")
+    config.vm.warm = 1
+    #expect(message { try config.validate() }.contains("vm.warm"))
+    config.vm.warm = 0
+    config.github.allowedRepositories = ["me/one"]
+    #expect(message { try config.validate() }.contains("must contain me/two"))
+    config.github.allowedRepositories = ["me/one", "me/TWO"]
+    try config.validate()
+    config.github.urls[1] = "https://git.example.com/me/two"
+    #expect(message { try config.validate() }.contains("same owner"))
+    let both = example.replacingOccurrences(of: "\"url\":", with: "\"urls\": [], \"url\":")
+    #expect(message { try Config.parse(both) }.contains("either url or urls"))
 }
 
 @Test func acceptsATokenFile() throws {

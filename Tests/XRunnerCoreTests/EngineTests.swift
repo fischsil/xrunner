@@ -42,7 +42,7 @@ import Testing
         }
 
         let stop = Latch()
-        let engine = Engine(config, monitor: monitor, stop: stop) { _ in github.github }
+        let engine = Engine(config, monitor: monitor, stop: stop) { _ in [github.github] }
         let run = Task { try await engine.prepared(.run) }
         try await eventually("job done") {
             monitor.snapshot.recent.map(\.result) == ["succeeded"] && monitor.snapshot.vms.isEmpty
@@ -59,6 +59,51 @@ import Testing
         let left = try FileManager.default.contentsOfDirectory(
             atPath: tart.directory.file("state/tart/vm"))
         #expect(left.count == 1 && left.allSatisfy { $0.hasPrefix("image-") })
+    }
+
+    @Test func aBrokenRepositoryIsNamedAndTheOtherWorks() async throws {
+        let tart = try TartRig()
+        try await tart.tart.clone("base", to: "unused")
+        let good = try GitHubRig()
+        _ = try await good.open()
+        good.server.on("DELETE", "\(sets)/9/sessions/s1", .status(204))
+        good.server.on("GET", "/queue", .status(202))
+        good.server.on(
+            "POST", "\(sets)/9/generatejitconfig",
+            .json(200, #"{"runner":{"id":3},"encodedJITConfig":"jit"}"#))
+        let text = example.replacingOccurrences(of: "your-org", with: "other")
+        let bad = try GitHubRig(config: text)
+        bad.server.on(
+            "POST", "/orgs/other/actions/runners/registration-token",
+            .json(201, #"{"token":"reg"}"#))
+        try await bad.register()
+        bad.server.on("POST", "\(sets)/9/sessions", .status(403))
+
+        let monitor = Monitor()
+        let stop = Latch()
+        let engine = Engine(try tart.engineConfig(), monitor: monitor, stop: stop) { _ in
+            [good.github, bad.github]
+        }
+        let run = Task { try await engine.prepared(.run) }
+        try await eventually("the good repository gets a VM") {
+            good.requests("POST", "\(sets)/9/generatejitconfig").count > 0
+                && monitor.snapshot.stage == .reconnecting
+        }
+        #expect(monitor.snapshot.error?.hasPrefix("other: ") == true)
+        stop.fire()
+        try await run.value
+        #expect(good.requests("DELETE", "\(sets)/9/sessions/s1").count == 1)
+    }
+
+    @Test func checkNamesEachRepositoryThatFails() async throws {
+        let tart = try TartRig()
+        let rigs = try [GitHubRig(), GitHubRig()]
+        for rig in rigs { rig.server.on("GET", sets, .status(403)) }
+        let engine = Engine(try tart.engineConfig(), monitor: Monitor(), stop: Latch()) { _ in
+            rigs.map(\.github)
+        }
+        let text = await failure { try await engine.prepared(.check) }
+        #expect(text.split(separator: "\n").count { $0.hasPrefix("your-org: ") } == 2)
     }
 
     @Test func aStopDuringTheBakeRemovesTheDraft() async throws {

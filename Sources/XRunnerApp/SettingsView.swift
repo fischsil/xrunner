@@ -8,7 +8,13 @@ struct SettingsView: View {
         case app = "GitHub App"
     }
 
+    private struct Address: Identifiable {
+        let id = UUID()
+        var url = ""
+    }
+
     @Environment(AppModel.self) private var model
+    @State private var addresses = [Address()]
     @State private var draft = Config()
     @State private var login = Login.token
     @State private var token = ""
@@ -35,11 +41,28 @@ struct SettingsView: View {
 
     private var github: some View {
         Section {
-            TextField(
-                "Repository or organization", text: $draft.github.url,
-                prompt: hint("https://github.com/owner/repository"))
-            if !draft.github.url.isEmpty, !draft.github.isRepository {
+            ForEach($addresses) { $address in
+                HStack {
+                    TextField(
+                        address.id == addresses.first?.id
+                            ? "Repository or organization" : "Repository",
+                        text: $address.url, prompt: hint("https://github.com/owner/repository"))
+                    if addresses.count > 1 {
+                        Button("Remove", systemImage: "minus.circle") {
+                            addresses.removeAll { $0.id == address.id }
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+            }
+            if Config.GitHub.isOrganization(urls) {
                 TextField("Runner group", text: optional($draft.github.runnerGroup))
+                TextField(
+                    "Allowed repositories", text: $repositories,
+                    prompt: hint("owner/app, owner/site"))
+            } else {
+                Button("Add Repository", systemImage: "plus") { addresses.append(Address()) }
+                    .buttonStyle(.borderless)
             }
             Picker("Log in with", selection: $login) {
                 ForEach(Login.allCases, id: \.self) { Text($0.rawValue) }
@@ -70,14 +93,11 @@ struct SettingsView: View {
                     }
                 }
             }
-            TextField(
-                "Allowed repositories", text: $repositories,
-                prompt: hint("owner/app, owner/site"))
         } header: {
             Text("GitHub")
         } footer: {
             Text(
-                "A repository needs the permission Administration: read and write. An organization needs Self-hosted runners: read and write."
+                "The token needs the permission Administration: read and write for each repository. For an organization, it needs Self-hosted runners: read and write."
             )
         }
     }
@@ -91,6 +111,7 @@ struct SettingsView: View {
             Stepper(value: $draft.vm.warm, in: 0...draft.vm.max) {
                 StepperLabel(title: "VMs that wait for a job", value: "\(draft.vm.warm)")
             }
+            .disabled(urls.count > 1)
             Stepper(
                 value: $draft.vm.cpus,
                 in: 1...max(draft.vm.cpus, ProcessInfo.processInfo.processorCount)
@@ -173,8 +194,14 @@ struct SettingsView: View {
 
     private var hostMemoryMB: Int { Int(ProcessInfo.processInfo.physicalMemory >> 20) }
 
+    private var urls: [String] {
+        addresses.map { $0.url.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     private func load() {
         draft = model.config
+        addresses = draft.github.urls.map { Address(url: $0) }
+        if addresses.isEmpty { addresses = [Address()] }
         login = draft.github.appClientID == nil ? .token : .app
         repositories = draft.github.allowedRepositories.joined(separator: ", ")
         networks = draft.network.allow.joined(separator: ", ")
@@ -185,10 +212,9 @@ struct SettingsView: View {
     private func save() {
         isSaved = false
         var next = draft
-        next.github.url = next.github.url.trimmingCharacters(in: .whitespaces)
+        next.github.urls = urls
         next.github.allowedRepositories = list(repositories)
         next.network.allow = list(networks)
-        if next.github.isRepository { next.github.runnerGroup = nil }
         if login == .token {
             next.github.appClientID = nil
             next.github.installationID = nil

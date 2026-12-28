@@ -65,6 +65,9 @@ The command line tool is in the app: `/Applications/XRunner.app/Contents/Helpers
    much stronger.
 2. For an organization, create a runner group and select its private repositories. For a repository URL,
    remove `runner_group` from the config.
+
+   A personal account has no runners for all its repositories. List the repositories in `github.urls`,
+   or select **Add Repository** in the app. They must have the same owner.
 3. Open the app, fill in **Settings** and save. The app stores the token or the key in a file with
    mode 0600.
 
@@ -87,6 +90,17 @@ Replace all placeholders in `config.json`. Keep the settings of one credential o
 
 Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
 as the guest user, when it builds the image.
+
+### Several repositories
+
+- They share the VM image and the limit `vm.max`. The next free slot goes to the repository with the
+  fewest VMs.
+- Each VM belongs to one repository. A VM without a job gives up its slot when another repository waits.
+  `vm.warm` must be 0.
+- At the start, all repositories must connect. After that, a repository that has a problem does not stop
+  the others. The status names it.
+- Before you remove a repository from the list, run `xrunner unregister`. It deletes the scale sets of all
+  listed repositories, and the next start creates those that are still necessary.
 
 ## Use
 

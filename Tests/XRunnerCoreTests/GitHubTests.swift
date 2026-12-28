@@ -43,8 +43,10 @@ struct GitHubRig {
             }
         }
         try directory.write("token", "github_pat_test\n")
+        let config = try Config.parse(text)
         github = try GitHub(
-            Config.parse(text), credentials: credentials ?? .token(file: directory.file("token")),
+            config, config.github.targets()[0],
+            credentials: credentials ?? .token(file: directory.file("token")),
             api: url, http: HTTP(httpsOnly: false), retryBase: .milliseconds(1))
     }
 
@@ -355,7 +357,7 @@ struct GitHubRig {
     ])
     func findsTheAPIHost(url: String, want: String) throws {
         var github = Config.GitHub()
-        github.url = url
-        #expect(apiBase(try github.target()) == want)
+        github.urls = [url]
+        #expect(apiBase(try github.targets()[0]) == want)
     }
 }

@@ -2,6 +2,8 @@
   "github": {
     // An organization URL (recommended) or a repository URL.
     "url": "https://github.com/your-org",
+    // For a personal account, list its repositories instead of "url". Remove "runner_group".
+    // "urls": ["https://github.com/you/app", "https://github.com/you/site"],
     // Option A: a GitHub App. The key file must have mode 0600.
     "app_client_id": "Iv23xxxxxxxxxxxxxxxx",
     "installation_id": 12345678,
