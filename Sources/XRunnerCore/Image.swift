@@ -6,11 +6,18 @@ private let imagePrefix = "image-"
 let bakePrefix = "bake-"
 private let maxArchive = 1 << 30
 
+// `tart exec` loses its connection when one command gets too much input (32 MB work, 87 MB fail).
+private let maxInput = 8 << 20
+private let appendArchive = #"cat >> "$HOME/runner.tar.gz""#
+
 private let installRunner = #"""
     set -e
+    cd "$HOME"
+    echo "$1  runner.tar.gz" | shasum -a 256 -c -
     rm -rf "$HOME/actions-runner"
     mkdir -m 700 "$HOME/actions-runner"
-    tar -xzf - -C "$HOME/actions-runner"
+    tar -xzf runner.tar.gz -C "$HOME/actions-runner"
+    rm runner.tar.gz
     test -x "$HOME/actions-runner/run.sh"
     """#
 
@@ -54,7 +61,7 @@ struct ImageSpec: Encodable, Sendable {
 
     func id() throws -> String {
         struct Input: Encodable {
-            let commands = [installRunner, runScript]
+            let commands = [appendArchive, installRunner, runScript]
             let spec: ImageSpec
         }
         let encoder = JSONEncoder()
@@ -119,7 +126,8 @@ private func bake(_ vms: some VMs, _ spec: ImageSpec, _ vm: String, _ archive: S
         try await withLimit(spec.bootTimeout, "boot timeout") { try await vms.waitReady(vm) }
         Log.info("installing runner version=\(spec.runnerVersion)")
         _ = try await context("install runner") {
-            try await vms.execute(vm, installRunner, [], .file(archive))
+            try await copy(archive, to: vm, vms)
+            return try await vms.execute(vm, installRunner, [spec.runnerSHA256], .none)
         }
         for script in spec.scripts {
             Log.info("running bake script script=\(script.name)")
@@ -132,6 +140,15 @@ private func bake(_ vms: some VMs, _ spec: ImageSpec, _ vm: String, _ archive: S
     try await withLimit(.seconds(180), problem) {
         _ = try? await vms.execute(vm, shutDown, [], .none)
         try await exited.wait()
+    }
+}
+
+private func copy(_ archive: String, to vm: String, _ vms: some VMs) async throws {
+    let file = open(archive, O_RDONLY | O_CLOEXEC)
+    guard file >= 0 else { throw systemError("open \(archive)") }
+    defer { close(file) }
+    while case let part = readSome(file, maxInput), !part.isEmpty {
+        _ = try await vms.execute(vm, appendArchive, [], .data(part))
     }
 }
 

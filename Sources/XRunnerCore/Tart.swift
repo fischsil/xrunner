@@ -7,7 +7,7 @@ enum Input: Sendable {
     case none
     case secret(Secret)
     case text(String)
-    case file(String)
+    case data([UInt8])
 }
 
 protocol VMs: Sendable {
@@ -232,14 +232,7 @@ private func feed(_ stdin: Int32, _ input: Input) -> Bool {
     case .none: return true
     case .secret(let secret): return writeAll(stdin, Array(secret.reveal().utf8))
     case .text(let text): return writeAll(stdin, Array(text.utf8))
-    case .file(let path):
-        let file = open(path, O_RDONLY | O_CLOEXEC)
-        guard file >= 0 else { return false }
-        defer { close(file) }
-        while case let chunk = readSome(file, 1 << 20), !chunk.isEmpty {
-            if !writeAll(stdin, chunk) { return false }
-        }
-        return true
+    case .data(let bytes): return writeAll(stdin, bytes)
     }
 }
 

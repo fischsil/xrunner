@@ -27,9 +27,22 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         #expect(vms.names == [second])
     }
 
+    @Test func copiesTheRunnerInSmallParts() async throws {
+        var (directory, spec) = try setup()
+        let archive = [UInt8](repeating: 7, count: 20 << 20)
+        spec.runnerSHA256 = hex(SHA256.hash(data: archive))
+        let path = directory.file("\(spec.runnerSHA256).tar.gz")
+        try Data(archive).write(to: URL(filePath: path))
+        let vms = FakeVMs()
+        _ = try await ensureImage(vms, spec, cache: directory.path)
+        let parts = vms.state.withLock { $0.received }
+        #expect(parts.map(\.count) == [8 << 20, 8 << 20, 4 << 20])
+        #expect(Array(parts.joined()) == archive)
+    }
+
     @Test func theImageIDIsStable() throws {
         let id = try ImageSpec(Config.parse(example)).id()
-        #expect(id == "5ddd09fb6fdcf464")
+        #expect(id == "6583de16b76824bf")
     }
 
     @Test func failedBakeLeavesNoImage() async throws {

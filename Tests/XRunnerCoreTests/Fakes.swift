@@ -38,6 +38,7 @@ final class FakeVMs: VMs {
         var jobs: [String: Latch] = [:]
         var calls: [String] = []
         var secrets: [String] = []
+        var received: [[UInt8]] = []
         var failClone = false
         var failExecute = false
         var neverReady = false
@@ -95,6 +96,7 @@ final class FakeVMs: VMs {
             try require(!$0.failExecute, "exit 1")
         }
         if script.contains("shutdown") { crash(name) }
+        if case .data(let bytes) = input { set { $0.received.append(bytes) } }
         if case .secret(let secret) = input {
             let done = Latch()
             set {
