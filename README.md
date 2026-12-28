@@ -1,10 +1,36 @@
 # xrunner
 
-xrunner runs GitHub Actions jobs in ephemeral macOS VMs on an Apple silicon Mac.
-Each job gets a new VM. xrunner destroys the VM after the job. It has a Mac app and a command line tool.
+**Self-hosted GitHub Actions runners for macOS. Each job gets a new, isolated VM.**
 
-The idea comes from [Graftery](https://github.com/diranged/graftery). The code is new.
-It is written in Swift and has no third-party packages. The scale set client follows the protocol of [actions/scaleset](https://github.com/actions/scaleset).
+xrunner is a native Mac app and a command line tool for Apple silicon. It waits for the jobs of your
+repositories, starts a macOS VM for each job, and destroys the VM when the job ends.
+
+<img src="assets/overview.png" alt="The overview with a running job, its log and the job history" width="640">
+
+## Features
+
+- **Clean:** one VM for one job. Nothing stays for the next job.
+- **Isolated:** a job cannot reach your Mac or your private network. See [Security design](#security-design).
+- **Several repositories:** use one organization, or list the repositories of a personal account.
+- **Xcode:** copy the Xcode of your Mac into the VMs with one switch.
+- **Visible:** see live job logs and the history of all jobs in the app.
+- **Small:** written in Swift, with no third-party packages.
+
+## Quick start
+
+1. [Install](#install) Tart, Softnet and the app.
+2. Open the app, and enter your repository and a GitHub token in **Settings**. See [Configure](#configure).
+3. Select **Start**. The first start downloads the macOS image, which is large.
+4. Use the label in a workflow:
+
+```yaml
+jobs:
+  build:
+    runs-on: mac-vm
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+```
 
 ## Security design
 
@@ -139,12 +165,6 @@ xrunner verify   # test in a real VM that the host is not reachable
 xrunner run
 ```
 
-```yaml
-jobs:
-  build:
-    runs-on: mac-vm
-```
-
 SIGINT and SIGTERM stop all jobs and destroy all VMs. If xrunner crashes, the next start removes the
 VMs that remain. All state is in `~/Library/Application Support/xrunner`, separate from `~/.tart`.
 
@@ -166,3 +186,13 @@ XRUNNER_DOWNLOAD=1 swift test --filter downloadsThePinnedRunner   # downloads th
 
 `XRunnerCore` has all the logic. `xrunner` is the command line tool and also the engine of the app.
 `XRunnerApp` starts `xrunner run --events`, and reads its status as JSON lines from stdout.
+
+## Credits
+
+- The idea comes from [Graftery](https://github.com/diranged/graftery). The code is new.
+- The scale set client follows the protocol of [actions/scaleset](https://github.com/actions/scaleset).
+- [Tart](https://github.com/openai/tart) runs the VMs, and [Softnet](https://github.com/openai/softnet) isolates their network.
+
+## License
+
+[MIT](LICENSE)
