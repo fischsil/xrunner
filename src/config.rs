@@ -31,9 +31,10 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct GitHub {
     pub url: String,
-    pub app_client_id: String,
-    pub installation_id: u64,
-    pub private_key_file: PathBuf,
+    app_client_id: Option<String>,
+    installation_id: Option<u64>,
+    private_key_file: Option<PathBuf>,
+    token_file: Option<PathBuf>,
     pub runner_group: Option<String>,
     #[serde(default)]
     pub allow_default_group: bool,
@@ -129,6 +130,12 @@ pub struct Target {
     pub repo: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Auth {
+    App { client_id: String, installation_id: u64, key_file: PathBuf },
+    Token { file: PathBuf },
+}
+
 pub fn default_dir() -> Result<PathBuf> {
     let home = std::env::home_dir().context("the home directory is unknown")?;
     Ok(home.join("Library/Application Support/xrunner"))
@@ -171,12 +178,7 @@ impl Config {
 impl GitHub {
     fn validate(&self) -> Result<()> {
         let target = self.target()?;
-        ensure!(!self.app_client_id.is_empty(), "github.app_client_id: must not be empty");
-        ensure!(self.installation_id > 0, "github.installation_id: must be positive");
-        ensure!(
-            self.private_key_file.is_absolute(),
-            "github.private_key_file: must be an absolute path"
-        );
+        self.auth()?;
         match (&target.repo, &self.runner_group) {
             (Some(_), Some(_)) => {
                 bail!("github.runner_group: only valid for an organization URL")
@@ -200,6 +202,33 @@ impl GitHub {
             );
         }
         Ok(())
+    }
+
+    pub fn auth(&self) -> Result<Auth> {
+        let app = (&self.app_client_id, self.installation_id, &self.private_key_file);
+        match (app, &self.token_file) {
+            ((None, None, None), Some(file)) => {
+                ensure!(file.is_absolute(), "github.token_file: must be an absolute path");
+                Ok(Auth::Token { file: file.clone() })
+            }
+            ((Some(client_id), Some(installation_id), Some(key_file)), None) => {
+                ensure!(!client_id.is_empty(), "github.app_client_id: must not be empty");
+                ensure!(installation_id > 0, "github.installation_id: must be positive");
+                ensure!(
+                    key_file.is_absolute(),
+                    "github.private_key_file: must be an absolute path"
+                );
+                Ok(Auth::App {
+                    client_id: client_id.clone(),
+                    installation_id,
+                    key_file: key_file.clone(),
+                })
+            }
+            _ => bail!(
+                "github: set either token_file, or all of app_client_id, installation_id \
+                 and private_key_file"
+            ),
+        }
     }
 
     pub fn target(&self) -> Result<Target> {
@@ -317,6 +346,19 @@ pub mod tests {
         assert_eq!(c.github.target().unwrap().owner, "your-org");
     }
 
+    pub fn token_example(file: &str) -> String {
+        let start = EXAMPLE.find("app_client_id").unwrap();
+        let end = EXAMPLE.find("# Give this group").unwrap();
+        format!("{}token_file = {file:?}\n{}", &EXAMPLE[..start], &EXAMPLE[end..])
+    }
+
+    #[test]
+    fn accepts_a_token_file() {
+        let auth = |file| Config::parse(&token_example(file)).map(|c| c.github.auth().unwrap());
+        assert_eq!(auth("/t").unwrap(), Auth::Token { file: "/t".into() });
+        assert!(auth("relative").is_err());
+    }
+
     #[test]
     fn rejects_unsafe_settings() {
         for (from, to, want) in [
@@ -324,6 +366,8 @@ pub mod tests {
             ("https://github.com/your-org", "https://u:p@github.com/your-org", "https"),
             ("https://github.com/your-org", "https://github.com/enterprises/x", "organization"),
             ("https://github.com/your-org", "https://github.com/..%2fx", "organization"),
+            ("installation_id = 12345678", "", "set either token_file"),
+            ("installation_id = 12345678", "installation_id = 1\ntoken_file = \"/t\"", "either"),
             ("runner_group = \"macos\"", "", "runner_group"),
             ("runner_group = \"macos\"", "runner_group = \"Default\"", "allow_default_group"),
             (

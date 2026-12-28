@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -17,13 +18,14 @@ use tokio::time::sleep;
 use tracing::debug;
 use url::Url;
 
-use crate::config::{Config, DEFAULT_GROUP, GitHub, Target};
+use crate::config::{Auth, Config, DEFAULT_GROUP, Target};
 use crate::securefile::{self, Access};
 
 const SCALE_SETS: &str = "_apis/runtime/runnerscalesets";
 const RUNNERS: &str = "_apis/distributedtask/pools/0/agents";
 const GROUPS: &str = "_apis/runtime/runnergroups/";
 const API_VERSION: &str = "6.0-preview";
+const TOKEN_PREFIX: &str = "github_pat_";
 const DEFAULT_GROUP_ID: i64 = 1;
 const MAX_BODY: usize = 16 << 20;
 const MAX_RETRIES: u32 = 4;
@@ -158,12 +160,66 @@ struct Admin {
     expires: u64,
 }
 
+enum Credentials {
+    App { client_id: String, installation_id: u64, key: EncodingKey },
+    Token { file: PathBuf },
+}
+
+impl Credentials {
+    fn load(auth: Auth) -> Result<Self> {
+        match auth {
+            Auth::App { client_id, installation_id, key_file } => {
+                let pem = SecretString::from(
+                    securefile::read(&key_file, Access::OwnerOnly, 64 << 10)
+                        .context("GitHub App private key")?,
+                );
+                let key = EncodingKey::from_rsa_pem(pem.expose_secret().as_bytes())
+                    .context("GitHub App private key")?;
+                Ok(Self::App { client_id, installation_id, key })
+            }
+            Auth::Token { file } => {
+                read_token(&file)?;
+                Ok(Self::Token { file })
+            }
+        }
+    }
+}
+
+// The file is read again for each login, so a new token works without a restart.
+fn read_token(file: &Path) -> Result<SecretString> {
+    let text = SecretString::from(
+        securefile::read(file, Access::OwnerOnly, 4096).context("GitHub token")?,
+    );
+    let token = text.expose_secret().trim();
+    ensure!(
+        token.starts_with(TOKEN_PREFIX)
+            && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "GitHub token: {} must contain one fine-grained token ({TOKEN_PREFIX}...)",
+        file.display()
+    );
+    Ok(token.into())
+}
+
+fn app_jwt(client_id: &str, key: &EncodingKey) -> Result<SecretString> {
+    #[derive(Serialize)]
+    struct Claims<'a> {
+        iss: &'a str,
+        iat: u64,
+        exp: u64,
+    }
+    let iat = unix_now().saturating_sub(60);
+    let claims = Claims { iss: client_id, iat, exp: iat + 540 };
+    let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, key)
+        .context("sign the GitHub App token")?;
+    Ok(jwt.into())
+}
+
 pub struct Client {
     http: reqwest::Client,
     api: String,
     target: Target,
-    github: GitHub,
-    key: EncodingKey,
+    runner_group: Option<String>,
+    credentials: Credentials,
     scale_set_name: String,
     scale_set: Mutex<Option<i64>>,
     admin: Mutex<Option<Admin>>,
@@ -225,20 +281,15 @@ impl Reply {
 
 impl Client {
     pub fn new(config: &Config) -> Result<Self> {
-        let pem = SecretString::from(
-            securefile::read(&config.github.private_key_file, Access::OwnerOnly, 64 << 10)
-                .context("GitHub App private key")?,
-        );
-        let key = EncodingKey::from_rsa_pem(pem.expose_secret().as_bytes())
-            .context("GitHub App private key")?;
+        let credentials = Credentials::load(config.github.auth()?)?;
         let target = config.github.target()?;
         let api = api_base(&target.url)?;
-        Self::with_api(config, key, target, api, true)
+        Self::with_api(config, credentials, target, api, true)
     }
 
     fn with_api(
         config: &Config,
-        key: EncodingKey,
+        credentials: Credentials,
         target: Target,
         api: String,
         https_only: bool,
@@ -253,8 +304,8 @@ impl Client {
             http,
             api,
             target,
-            github: config.github.clone(),
-            key,
+            runner_group: config.github.runner_group.clone(),
+            credentials,
             scale_set_name: config.runner.name.clone(),
             scale_set: Mutex::new(None),
             admin: Mutex::new(None),
@@ -283,25 +334,29 @@ impl Client {
         }
     }
 
-    fn app_jwt(&self) -> Result<SecretString> {
-        #[derive(Serialize)]
-        struct Claims<'a> {
-            iss: &'a str,
-            iat: u64,
-            exp: u64,
-        }
-        let iat = unix_now().saturating_sub(60);
-        let claims = Claims { iss: &self.github.app_client_id, iat, exp: iat + 540 };
-        let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
-            .context("sign the GitHub App token")?;
-        Ok(jwt.into())
-    }
-
     fn github_post(&self, path: &str, scheme: &str, token: &SecretString) -> RequestBuilder {
         self.http
             .post(format!("{}{path}", self.api))
             .timeout(REQUEST_TIMEOUT)
             .header(AUTHORIZATION, format!("{scheme} {}", token.expose_secret()))
+    }
+
+    async fn login(&self) -> Result<SecretString> {
+        let (client_id, installation_id, key) = match &self.credentials {
+            Credentials::App { client_id, installation_id, key } => {
+                (client_id, installation_id, key)
+            }
+            Credentials::Token { file } => return read_token(file),
+        };
+        let path = format!("/app/installations/{installation_id}/access_tokens");
+        let request = self.github_post(&path, "Bearer", &app_jwt(client_id, key)?);
+        let installation: Token = self
+            .send(request, false)
+            .await?
+            .expect(StatusCode::CREATED)
+            .context("log in as the GitHub App")?
+            .json()?;
+        Ok(installation.token)
     }
 
     async fn admin(&self) -> Result<Admin> {
@@ -312,21 +367,13 @@ impl Client {
             return Ok(admin.clone());
         }
 
-        let path = format!("/app/installations/{}/access_tokens", self.github.installation_id);
-        let request = self.github_post(&path, "Bearer", &self.app_jwt()?);
-        let installation: Token = self
-            .send(request, false)
-            .await?
-            .expect(StatusCode::CREATED)
-            .context("log in as the GitHub App")?
-            .json()?;
-
+        let login = self.login().await?;
         let scope = match &self.target.repo {
             Some(repo) => format!("repos/{}/{repo}", self.target.owner),
             None => format!("orgs/{}", self.target.owner),
         };
         let path = format!("/{scope}/actions/runners/registration-token");
-        let request = self.github_post(&path, "Bearer", &installation.token);
+        let request = self.github_post(&path, "Bearer", &login);
         let registration: Token = self
             .send(request, false)
             .await?
@@ -385,7 +432,7 @@ impl Client {
     }
 
     async fn find(&self) -> Result<(i64, Option<i64>)> {
-        let group = match self.github.runner_group.as_deref() {
+        let group = match self.runner_group.as_deref() {
             Some(name) if !name.eq_ignore_ascii_case(DEFAULT_GROUP) => {
                 let query = [("groupName", name)];
                 let reply = self.request(Method::GET, GROUPS, &query, None, None).await?;

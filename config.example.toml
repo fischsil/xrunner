@@ -1,10 +1,12 @@
 [github]
 # An organization URL (recommended) or a repository URL.
 url = "https://github.com/your-org"
+# Option A: a GitHub App. The key file must have mode 0600.
 app_client_id = "Iv23xxxxxxxxxxxxxxxx"
 installation_id = 12345678
-# The file must have mode 0600.
 private_key_file = "/Users/you/Library/Application Support/xrunner/app.pem"
+# Option B: a fine-grained personal access token in a file with mode 0600.
+# token_file = "/Users/you/Library/Application Support/xrunner/token"
 # Give this group access only to private repositories that you trust.
 runner_group = "macos"
 allowed_repositories = ["your-org/app"]

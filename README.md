@@ -14,7 +14,7 @@ The scale set client follows the protocol of [actions/scaleset](https://github.c
 | A job reads host files | No shared directories, clipboard, audio or USB. |
 | A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
 | The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
-| The GitHub key leaks | GitHub App only, no personal access tokens. The key file must have mode 0600. |
+| The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The key or token file must have mode 0600. |
 | An image or a download changes | The base image and the runner archive are pinned by SHA-256. |
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
 | A guest floods the host log | Output is cleaned and limited. |
@@ -48,20 +48,32 @@ Do the `sudo` step again after each Softnet update.
 
 ## Configure
 
-1. Create a GitHub App and install it. For an organization, give it only the organization permission
-   *Self-hosted runners: read and write*. A repository URL needs *Administration: read and write*,
-   which is much stronger, so an organization URL is better.
-2. Create a runner group and select its private repositories.
-3. Create the config:
+1. Create a GitHub credential:
+   - **GitHub App** (best for an organization or a server): create it, install it and download its key.
+   - **Fine-grained personal access token** (simpler): create it at
+     <https://github.com/settings/personal-access-tokens/new> for only the necessary repositories.
+     Give it an expiry date. You can replace the token file while xrunner runs.
+
+   For an organization URL, give it only the organization permission *Self-hosted runners: read and
+   write*. A repository URL needs the repository permission *Administration: read and write*, which is
+   much stronger.
+2. For an organization, create a runner group and select its private repositories. For a repository URL,
+   remove `runner_group` from the config.
+3. Create the config, and add the key or the token:
 
 ```bash
 dir="$HOME/Library/Application Support/xrunner"
 mkdir -p -m 700 "$dir"
 cp config.example.toml "$dir/config.toml"
+
+# GitHub App
 install -m 600 ~/Downloads/your-app.private-key.pem "$dir/app.pem"
+
+# or token: paste it, then press Return
+(umask 077 && read -rs token && printf '%s\n' "$token" > "$dir/token")
 ```
 
-4. Replace all placeholders in `config.toml`.
+4. Replace all placeholders in `config.toml`. Keep the settings of one credential only.
 
 Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
 as the guest user, when it builds the image.

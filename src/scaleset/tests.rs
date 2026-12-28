@@ -55,9 +55,13 @@ async fn setup() -> (MockServer, Client, String) {
         .await;
 
     let config = Config::parse(EXAMPLE).unwrap();
-    let key = EncodingKey::from_rsa_pem(&PEM).unwrap();
+    let credentials = Credentials::App {
+        client_id: "id".into(),
+        installation_id: 12345678,
+        key: EncodingKey::from_rsa_pem(&PEM).unwrap(),
+    };
     let target = config.github.target().unwrap();
-    let mut client = Client::with_api(&config, key, target, server.uri(), false).unwrap();
+    let mut client = Client::with_api(&config, credentials, target, server.uri(), false).unwrap();
     client.retry_base = Duration::from_millis(1);
     (server, client, format!("Bearer {admin}"))
 }
@@ -294,4 +298,44 @@ fn finds_the_api_host() {
     ] {
         assert_eq!(api_base(&Url::parse(url).unwrap()).unwrap(), want);
     }
+}
+
+fn write_token(path: &Path, text: &str) {
+    use std::io::Write;
+    securefile::create_private(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn logs_in_with_a_token_and_rereads_it() {
+    let (server, mut client, _) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    write_token(&file, "github_pat_old\n");
+    client.credentials = Credentials::load(Auth::Token { file: file.clone() }).unwrap();
+    write_token(&file, "github_pat_new\n");
+    Mock::given(path("/orgs/your-org/actions/runners/registration-token"))
+        .and(header("Authorization", "Bearer github_pat_new"))
+        .respond_with(answer(201, json!({"token": "reg"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client.admin().await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| !r.url.path().starts_with("/app/")));
+}
+
+#[test]
+fn rejects_unsafe_tokens_without_showing_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    for bad in ["ghp_classic", "gho_cli", "github_pat_a\ngithub_pat_b", ""] {
+        write_token(&file, bad);
+        let err = format!("{:?}", read_token(&file).unwrap_err());
+        assert!(bad.is_empty() || !err.contains(bad), "{err}");
+    }
+    write_token(&file, "github_pat_ok");
+    assert!(read_token(&file).is_ok());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(read_token(&file).is_err());
 }
