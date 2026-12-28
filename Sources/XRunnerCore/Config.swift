@@ -53,18 +53,21 @@ public struct Config: Codable, Equatable, Sendable {
         public var baseImage =
             "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a"
         public var bakeScripts: String?
+        public var xcode: String?
         public var cpus = 4
         public var memoryMB = 8192
         public var max = 1
         public var warm = 0
+        public var showWindow = false
         public var bootTimeoutSeconds = 300
         public var idleTimeoutMinutes = 60
         public var jobTimeoutMinutes = 360
 
         enum CodingKeys: String, CodingKey, CaseIterable {
-            case cpus, max, warm
+            case cpus, max, warm, xcode
             case baseImage = "base_image"
             case bakeScripts = "bake_scripts"
+            case showWindow = "show_window"
             case memoryMB = "memory_mb"
             case bootTimeoutSeconds = "boot_timeout_secs"
             case idleTimeoutMinutes = "idle_timeout_mins"
@@ -203,10 +206,12 @@ extension Config.VM {
         let c = try decoder.strict(CodingKeys.self)
         try c.readRequired(.baseImage, into: &baseImage)
         try c.read(.bakeScripts, into: &bakeScripts)
+        try c.read(.xcode, into: &xcode)
         try c.read(.cpus, into: &cpus)
         try c.read(.memoryMB, into: &memoryMB)
         try c.read(.max, into: &max)
         try c.read(.warm, into: &warm)
+        try c.read(.showWindow, into: &showWindow)
         try c.read(.bootTimeoutSeconds, into: &bootTimeoutSeconds)
         try c.read(.idleTimeoutMinutes, into: &idleTimeoutMinutes)
         try c.read(.jobTimeoutMinutes, into: &jobTimeoutMinutes)
@@ -345,6 +350,10 @@ extension Config.GitHub {
         return (try? github.targets()[0].repository == nil) ?? false
     }
 
+    public var repositories: [Snapshot.Repository] {
+        ((try? targets()) ?? []).map { Snapshot.Repository($0, .disconnected) }
+    }
+
     func auth() throws -> Config.Auth {
         switch (appClientID, installationID, privateKeyFile, tokenFile) {
         case (nil, nil, nil, let file?):
@@ -442,6 +451,9 @@ extension Config.VM {
         }
         try require(
             bakeScripts.map(isAbsolute) ?? true, "vm.bake_scripts: must be an absolute path")
+        try require(
+            xcode.map { isAbsolute($0) && $0.hasSuffix(".app") } ?? true,
+            "vm.xcode: must be an absolute path to Xcode.app")
     }
 }
 
@@ -474,7 +486,7 @@ func isAlphanumeric(_ byte: UInt8) -> Bool {
     }
 }
 
-private func isName(_ text: some StringProtocol) -> Bool {
+func isName(_ text: some StringProtocol) -> Bool {
     guard let first = text.utf8.first, first != 0x2D else { return false }
     return text.utf8.allSatisfy { isAlphanumeric($0) || "._-".utf8.contains($0) }
         && !text.utf8.allSatisfy { $0 == 0x2E }

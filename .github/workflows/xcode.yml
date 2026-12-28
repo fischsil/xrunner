@@ -1,0 +1,47 @@
+name: xcode
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: mac-vm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Test xrunner
+        run: swift test
+      - name: Build the Mac app
+        run: |
+          scripts/build-app.sh
+          codesign --verify --deep --strict build/XRunner.app
+      - name: Build an iOS package
+        run: |
+          mkdir -p "$RUNNER_TEMP/Sample/Sources/Sample"
+          cd "$RUNNER_TEMP/Sample"
+          cat > Package.swift <<'EOF'
+          // swift-tools-version: 6.2
+          import PackageDescription
+
+          let package = Package(
+              name: "Sample", platforms: [.iOS(.v26)],
+              products: [.library(name: "Sample", targets: ["Sample"])],
+              targets: [.target(name: "Sample")])
+          EOF
+          cat > Sources/Sample/Sample.swift <<'EOF'
+          import SwiftUI
+
+          public struct Sample: View {
+              public init() {}
+              public var body: some View { Text("Built in a VM") }
+          }
+          EOF
+          xcodebuild build -scheme Sample -destination generic/platform=iOS -quiet

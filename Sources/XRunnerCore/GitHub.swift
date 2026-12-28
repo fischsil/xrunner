@@ -52,6 +52,8 @@ struct Job: Decodable, Sendable {
     var event = ""
     var runner = ""
     var result = ""
+    var assigned: Int?
+    var finished: Int?
 
     var repository: String { "\(owner)/\(repositoryName)" }
 
@@ -72,6 +74,15 @@ struct Job: Decodable, Sendable {
         event = try text(.event)
         runner = try text(.runner)
         result = try text(.result)
+        func time(_ key: CodingKeys) -> Int? {
+            guard let text = try? c.decodeIfPresent(String.self, forKey: key),
+                let date = try? Date(text.replacing(/\.\d+/, with: ""), strategy: .iso8601),
+                date.timeIntervalSince1970 > 0
+            else { return nil }
+            return Int(date.timeIntervalSince1970)
+        }
+        assigned = time(.assigned)
+        finished = time(.finished)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -85,6 +96,8 @@ struct Job: Decodable, Sendable {
         case event = "eventName"
         case runner = "runnerName"
         case result
+        case assigned = "runnerAssignTime"
+        case finished = "finishTime"
     }
 }
 

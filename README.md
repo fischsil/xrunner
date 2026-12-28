@@ -11,13 +11,13 @@ It is written in Swift and has no third-party packages. The scale set client fol
 | Risk | Control |
 |:---|:---|
 | A job attacks the host or the LAN | [Softnet](https://github.com/openai/softnet) blocks the host, private networks and all inbound traffic. Only DNS on the host stays open. xrunner does not start without Softnet. |
-| A job reads host files | No shared directories, clipboard, audio or USB. |
+| A job reads host files | No shared directories, clipboard, audio or USB. Only the image build can read one folder: the packed Xcode, if you use `vm.xcode`. |
 | A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
 | The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
 | The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The key or token file must have mode 0600. |
 | An image or a download changes | The base image and the runner archive are pinned by SHA-256. |
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
-| A guest floods the host log | Output is cleaned and limited. |
+| A guest floods the host log | Output is cleaned and limited, also the job logs. |
 | A job hangs | Boot, idle and job timeouts. |
 | The app crashes | The engine is a separate process. It destroys its VMs and stops when the app is gone. |
 
@@ -91,6 +91,16 @@ Replace all placeholders in `config.json`. Keep the settings of one credential o
 Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
 as the guest user, when it builds the image.
 
+### Xcode
+
+The base image has no Xcode. Turn on **Copy Xcode from this Mac into the VMs** (`vm.xcode`) to put your Xcode
+into the image. xrunner also accepts the Xcode license in the VM. It builds the image again after each Xcode update.
+
+- The build needs about 3 GB of temporary disk space, and the image grows by about 4 GB.
+- The macOS of the VM must be new enough for your Xcode.
+- iOS simulators are not included. To add one, use a bake script with `xcodebuild -downloadPlatform iOS`.
+- The VM cannot use your keychain. Import the signing certificate from GitHub secrets.
+
 ### Several repositories
 
 - They share the VM image and the limit `vm.max`. The next free slot goes to the repository with the
@@ -107,6 +117,18 @@ as the guest user, when it builds the image.
 In the app, select **Check** and then **Start**. The first start builds the VM image, and the download is
 large. You can close the window. The app stays in the menu bar and continues to run jobs. If you quit
 the app, it destroys the VMs first.
+
+**Overview** shows the connection to each repository and the job history: the result, the start time and
+the duration. The history keeps the newest 1000 jobs in
+`~/Library/Application Support/xrunner/jobs.json`. "No result" means that GitHub did not report the end of the
+job, for example because xrunner stopped.
+
+Select a job in **Overview** to see its output while it runs. The text comes in blocks, so a quiet step can appear
+only when it ends. GitHub secrets are masked, but the logs can contain other private data. The newest 20
+stay in `~/Library/Application Support/xrunner/logs` with mode 0600.
+
+To see the desktop of a VM, turn on **Show the VM window** in Settings (`vm.show_window`). It needs a
+logged-in desktop session. You can click and type in the VM. If you close the window, the job fails.
 
 On the command line:
 

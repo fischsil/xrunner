@@ -39,6 +39,7 @@ final class FakeVMs: VMs {
         var calls: [String] = []
         var secrets: [String] = []
         var received: [[UInt8]] = []
+        var output = ""
         var failClone = false
         var failExecute = false
         var neverReady = false
@@ -77,9 +78,9 @@ final class FakeVMs: VMs {
         }
     }
 
-    func start(_ name: String) throws -> Latch {
+    func start(_ name: String, sharing directory: String?) throws -> Latch {
         try state.withLock {
-            $0.calls.append("start \(name)")
+            $0.calls.append("start \(name)" + (directory.map { " sharing \($0)" } ?? ""))
             return try $0.vms[name].orThrow("missing")
         }
     }
@@ -106,6 +107,13 @@ final class FakeVMs: VMs {
             try await done.wait()
         }
         return ""
+    }
+
+    func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
+        async throws
+    {
+        sink(Array(state.withLock { $0.output }.utf8))
+        try await Latch().wait()
     }
 
     func destroy(_ name: String) async throws {

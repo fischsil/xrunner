@@ -29,6 +29,22 @@ private let runScript = #"""
     rm -f "$f"
     """#
 
+// Tart breaks some symbolic links in a shared folder, so Xcode goes into the
+// VM as one archive.
+private let xcodeArchive = "xcode.aar"
+private let installXcode = #"""
+    set -e
+    app=/Applications/Xcode.app
+    sudo -n rm -rf "$app"
+    sudo -n mkdir "$app"
+    sudo -n aa extract -d "$app" -i "/Volumes/My Shared Files/$1/$2"
+    codesign --verify "$app"
+    sudo -n xcode-select -s "$app"
+    sudo -n xcodebuild -license accept
+    sudo -n xcodebuild -runFirstLaunch
+    xcodebuild -version
+    """#
+
 private let shutDown = "sync; exec sudo -n /sbin/shutdown -h now"
 
 struct ImageSpec: Encodable, Sendable {
@@ -37,16 +53,34 @@ struct ImageSpec: Encodable, Sendable {
         let content: String
     }
 
+    struct Xcode: Encodable, Sendable {
+        let path: String
+        let build: String
+        let script = installXcode
+
+        enum CodingKeys: CodingKey {
+            case build, script
+        }
+
+        init(_ path: String) throws {
+            self.path = path
+            let info = NSDictionary(contentsOfFile: "\(path)/Contents/version.plist")
+            build = try (info?["ProductBuildVersion"] as? String)
+                .orThrow("vm.xcode: \(path) is not Xcode")
+        }
+    }
+
     let base: String
     let runnerVersion: String
     var runnerSHA256: String
     var scripts: [Script]
+    let xcode: Xcode?
     let cpus: Int
     let memoryMB: Int
     let bootTimeout: Duration
 
     enum CodingKeys: CodingKey {
-        case base, runnerVersion, runnerSHA256, scripts, cpus, memoryMB
+        case base, runnerVersion, runnerSHA256, scripts, xcode, cpus, memoryMB
     }
 
     init(_ config: Config) throws {
@@ -54,6 +88,7 @@ struct ImageSpec: Encodable, Sendable {
         runnerVersion = config.runner.version
         runnerSHA256 = config.runner.sha256
         scripts = try config.vm.bakeScripts.map(loadScripts) ?? []
+        xcode = try config.vm.xcode.map(Xcode.init)
         cpus = config.vm.cpus
         memoryMB = config.vm.memoryMB
         bootTimeout = config.vm.bootTimeout
@@ -99,8 +134,11 @@ func ensureImage(_ vms: some VMs, _ spec: ImageSpec, cache: String, http: HTTP =
     let archive = try await fetchRunner(
         spec.runnerURL, sha256: spec.runnerSHA256, cache: cache, http: http)
     let draft = bakePrefix + id
+    let share = "\(cache)/share"
+    try? FileManager.default.removeItem(atPath: share)
+    defer { try? FileManager.default.removeItem(atPath: share) }
     do {
-        try await context("bake image") { try await bake(vms, spec, draft, archive) }
+        try await context("bake image") { try await bake(vms, spec, draft, archive, share) }
     } catch {
         if !Task.isCancelled {
             do { try await vms.destroy(draft) } catch { Log.warn("\(error)") }
@@ -117,17 +155,38 @@ func ensureImage(_ vms: some VMs, _ spec: ImageSpec, cache: String, http: HTTP =
     return name
 }
 
-private func bake(_ vms: some VMs, _ spec: ImageSpec, _ vm: String, _ archive: String) async throws
-{
-    try await vms.clone(spec.base, to: vm)
-    try await vms.resize(vm, cpus: spec.cpus, memoryMB: spec.memoryMB)
-    let exited = try vms.start(vm)
+private func pack(_ xcode: ImageSpec.Xcode, into share: String) async throws {
+    Log.info("packing Xcode build=\(xcode.build) path=\(xcode.path)")
+    try SecureFile.privateDirectory(share)
+    let arguments = ["archive", "-d", xcode.path, "-o", "\(share)/\(xcodeArchive)", "-a", "lzfse"]
+    let child = try Child("/usr/bin/aa", arguments, environment: hostEnvironment())
+    _ = try await context("pack Xcode") { try await collect(child) }
+}
+
+private func bake(
+    _ vms: some VMs, _ spec: ImageSpec, _ vm: String, _ archive: String, _ share: String
+) async throws {
+    try await withThrowingTaskGroup { group in
+        group.addTask {
+            try await vms.clone(spec.base, to: vm)
+            try await vms.resize(vm, cpus: spec.cpus, memoryMB: spec.memoryMB)
+        }
+        if let xcode = spec.xcode { group.addTask { try await pack(xcode, into: share) } }
+        try await group.waitForAll()
+    }
+    let exited = try vms.start(vm, sharing: spec.xcode == nil ? nil : share)
     try await unless(exited, "the VM exited during the bake") {
         try await withLimit(spec.bootTimeout, "boot timeout") { try await vms.waitReady(vm) }
         Log.info("installing runner version=\(spec.runnerVersion)")
         _ = try await context("install runner") {
             try await copy(archive, to: vm, vms)
             return try await vms.execute(vm, installRunner, [spec.runnerSHA256], .none)
+        }
+        if let xcode = spec.xcode {
+            Log.info("installing Xcode build=\(xcode.build), this takes some minutes")
+            _ = try await context("install Xcode") {
+                try await vms.execute(vm, installXcode, [sharedName, xcodeArchive], .none)
+            }
         }
         for script in spec.scripts {
             Log.info("running bake script script=\(script.name)")

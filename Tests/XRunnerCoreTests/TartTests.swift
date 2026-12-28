@@ -28,14 +28,15 @@ struct TartRig {
     let directory: TemporaryDirectory
     let tart: Tart
 
-    init() throws {
+    init(showWindow: Bool = false) throws {
         signal(SIGPIPE, SIG_IGN)
         directory = try TemporaryDirectory()
         for name in ["tart", "softnet"] { try directory.write(name, fakeTart, mode: 0o755) }
         var tools = Config.Tools()
         tools.tart = directory.file("tart")
         tools.softnet = directory.file("softnet")
-        tart = try Tart(tools: tools, home: directory.path, network: .init())
+        tart = try Tart(
+            tools: tools, home: directory.path, network: .init(), showWindow: showWindow)
     }
 
     func engineConfig() throws -> Config {
@@ -100,6 +101,17 @@ func failure(_ body: () async throws -> some Any) async -> String {
         #expect(read("999%")?.percent == 100)
         #expect(read("another line 5%")?.percent == 100)
         #expect(read("pulling NVRAM...") == nil)
+    }
+
+    @Test func showsTheWindowAndSharesOnlyOnRequest() async throws {
+        let rig = try TartRig(showWindow: true)
+        try await rig.tart.clone("base", to: "xr-1")
+        _ = try rig.tart.start("xr-1", sharing: "/a b")
+        try await eventually { (try? rig.directory.read("pid")) != nil }
+        try await rig.tart.destroy("xr-1")
+        let argv = try rig.directory.read("argv")
+        #expect(!argv.contains("--no-graphics") && argv.contains("--no-clipboard"))
+        #expect(argv.contains("--dir=xrunner:/a b:ro"))
     }
 
     @Test func killsAVMThatIgnoresStop() async throws {

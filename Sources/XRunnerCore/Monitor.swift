@@ -14,6 +14,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         public var name: String
         public var repository: String
         public var url: String?
+        public var log: String?
     }
 
     public struct VM: Codable, Equatable, Sendable, Identifiable {
@@ -24,11 +25,20 @@ public struct Snapshot: Codable, Equatable, Sendable {
         public var id: String { name }
     }
 
-    public struct FinishedJob: Codable, Equatable, Sendable, Identifiable {
-        public var job: Job
-        public var result: String
-        public var finished: Int
-        public var id: String { job.id }
+    public struct Repository: Codable, Equatable, Sendable, Identifiable {
+        public enum State: String, Codable, Sendable {
+            case disconnected, connecting, connected, lost
+        }
+
+        public var name: String
+        public var url: String
+        public var state: State
+        public var problem: String?
+        public var id: String { name }
+
+        init(_ target: Config.Target, _ state: State) {
+            (name, url, self.state) = (target.name, target.url, state)
+        }
     }
 
     public struct Download: Codable, Equatable, Sendable {
@@ -40,7 +50,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var download: Download?
     public var error: String?
     public var vms: [VM] = []
-    public var recent: [FinishedJob] = []
+    public var historyRevision = 0
+    public var repositories: [Repository] = []
 
     public init() {}
 }
@@ -74,6 +85,22 @@ public final class Monitor: @unchecked Sendable {
         update {
             $0.stage = stage
             $0.error = error.map { "\($0)" }
+        }
+    }
+
+    func setConnection(
+        _ index: Int, _ state: Snapshot.Repository.State, _ problem: String? = nil
+    ) {
+        update {
+            ($0.repositories[index].state, $0.repositories[index].problem) = (state, problem)
+            let problems = $0.repositories.compactMap { one in
+                one.problem.map { "\(one.name): \($0)" }
+            }
+            if !problems.isEmpty {
+                ($0.stage, $0.error) = (.reconnecting, problems.joined(separator: "\n"))
+            } else if !$0.repositories.contains(where: { $0.state == .connecting }) {
+                ($0.stage, $0.error) = (.waiting, nil)
+            }
         }
     }
 

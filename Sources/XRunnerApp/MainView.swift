@@ -56,6 +56,8 @@ struct MainView: View {
 
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
+    @State private var openLogs: Set<String> = []
+    @State private var shownJobs = 20
 
     var body: some View {
         if let problem = model.configProblem {
@@ -79,17 +81,28 @@ struct OverviewView: View {
             Form {
                 Section { StatusRow(status: model.status) }
                 CheckSection()
+                Section("GitHub") {
+                    ForEach(model.repositories) { RepositoryRow(repository: $0) }
+                }
                 Section("Virtual Machines") {
                     if model.snapshot.vms.isEmpty {
                         Text(emptyText).foregroundStyle(.secondary)
                     }
-                    ForEach(model.snapshot.vms) { VMRow(vm: $0) }
-                }
-                Section("Recent Jobs") {
-                    if model.snapshot.recent.isEmpty {
-                        Text("No jobs since the last start").foregroundStyle(.secondary)
+                    ForEach(model.snapshot.vms) { vm in
+                        LogDisclosure(log: vm.job?.log, open: $openLogs) { VMRow(vm: vm) }
                     }
-                    ForEach(model.snapshot.recent) { JobRow(finished: $0) }
+                }
+                Section("Job History") {
+                    let history = model.history
+                    if history.isEmpty { Text("No jobs yet").foregroundStyle(.secondary) }
+                    ForEach(history.prefix(shownJobs)) { record in
+                        LogDisclosure(log: record.job.log, open: $openLogs) {
+                            JobRow(record: record)
+                        }
+                    }
+                    if history.count > shownJobs {
+                        Button("Show More") { shownJobs += 50 }
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -174,33 +187,97 @@ private struct VMRow: View {
 }
 
 private struct JobRow: View {
-    let finished: Snapshot.FinishedJob
+    let record: JobRecord
 
     var body: some View {
-        let (symbol, color) = outcome
+        let (title, symbol, color) = outcome
         HStack(spacing: 12) {
             Image(systemName: symbol).foregroundStyle(color).frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: finished.job.name).lineLimit(1)
-                Text(verbatim: finished.job.repository)
+                Text(verbatim: record.job.name).lineLimit(1)
+                Text(verbatim: record.job.repository)
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Text(verbatim: finished.result).foregroundStyle(.secondary)
-            Text(
-                Date(timeIntervalSince1970: Double(finished.finished)),
-                format: .dateTime.hour().minute()
-            )
-            .monospacedDigit().foregroundStyle(.secondary)
-            JobLink(job: finished.job)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(verbatim: title).foregroundStyle(color)
+                Text(verbatim: times).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .fixedSize()
+            JobLink(job: record.job)
         }
     }
 
-    private var outcome: (symbol: String, color: Color) {
-        switch finished.result.lowercased() {
-        case "succeeded": ("checkmark.circle.fill", .green)
-        case "failed": ("xmark.circle.fill", .red)
-        default: ("minus.circle.fill", .secondary)
+    private var times: String {
+        let date = (record.started ?? record.finished).map {
+            Date(timeIntervalSince1970: Double($0))
+                .formatted(.dateTime.day().month().hour().minute())
+        }
+        let duration = record.duration?.formatted(
+            .units(allowed: [.hours, .minutes, .seconds], width: .narrow))
+        return [date, duration].compactMap(\.self).joined(separator: " · ")
+    }
+
+    private var outcome: (title: String, symbol: String, color: Color) {
+        switch record.result?.lowercased() {
+        case nil: ("No result", "questionmark.circle.fill", .secondary)
+        case "succeeded": ("Succeeded", "checkmark.circle.fill", .green)
+        case "failed": ("Failed", "xmark.circle.fill", .red)
+        case let other?: (other.capitalized, "minus.circle.fill", .secondary)
+        }
+    }
+}
+
+private struct RepositoryRow: View {
+    let repository: Snapshot.Repository
+
+    var body: some View {
+        let (title, color) = state
+        HStack(spacing: 12) {
+            Image(systemName: "circle.fill")
+                .imageScale(.small).foregroundStyle(color).frame(width: 22)
+            Text(verbatim: repository.name).lineLimit(1)
+            Spacer()
+            Text(title).foregroundStyle(.secondary)
+            WebLink(address: repository.url, help: "Open the repository on GitHub")
+        }
+        .help(Text(verbatim: repository.problem ?? ""))
+    }
+
+    private var state: (title: String, color: Color) {
+        switch repository.state {
+        case .disconnected: ("Not connected", .secondary)
+        case .connecting: ("Connecting", .blue)
+        case .connected: ("Connected", .green)
+        case .lost: ("Reconnecting", .orange)
+        }
+    }
+}
+
+private struct LogDisclosure<Row: View>: View {
+    let log: String?
+    @Binding var open: Set<String>
+    @ViewBuilder let row: Row
+
+    var body: some View {
+        if let log {
+            DisclosureGroup(isExpanded: isOpen(log)) {
+                JobLogView(path: log)
+            } label: {
+                row.contentShape(.rect).onTapGesture {
+                    withAnimation { isOpen(log).wrappedValue.toggle() }
+                }
+            }
+        } else {
+            row
+        }
+    }
+
+    private func isOpen(_ log: String) -> Binding<Bool> {
+        Binding {
+            open.contains(log)
+        } set: {
+            if $0 { open.insert(log) } else { open.remove(log) }
         }
     }
 }
@@ -208,53 +285,18 @@ private struct JobRow: View {
 private struct JobLink: View {
     let job: Snapshot.Job?
 
-    var body: some View {
-        if let text = job?.url, let url = URL(string: text), url.scheme == "https" {
-            Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                .help("Open the run on GitHub")
-                .accessibilityLabel("Open the run on GitHub")
-        }
-    }
+    var body: some View { WebLink(address: job?.url, help: "Open the run on GitHub") }
 }
 
-struct LogsView: View {
-    @Environment(AppModel.self) private var model
+private struct WebLink: View {
+    let address: String?
+    let help: String
 
     var body: some View {
-        Group {
-            if model.log.isEmpty {
-                ContentUnavailableView("No Logs", systemImage: "text.alignleft")
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(model.log) { line in
-                            Text(verbatim: line.text)
-                                .foregroundStyle(color(line.text))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding()
-                }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            }
+        if let address, let url = URL(string: address), url.scheme == "https" {
+            Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                .help(help)
+                .accessibilityLabel(help)
         }
-        .toolbar {
-            Button("Copy", systemImage: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(
-                    model.log.map(\.text).joined(separator: "\n"), forType: .string)
-            }
-            .disabled(model.log.isEmpty)
-            Button("Clear", systemImage: "trash") { model.clearLog() }
-                .disabled(model.log.isEmpty)
-        }
-    }
-
-    private func color(_ text: String) -> Color {
-        if text.contains(" ERROR ") || text.hasPrefix("error: ") { return .red }
-        return text.contains("  WARN ") ? .orange : .primary
     }
 }

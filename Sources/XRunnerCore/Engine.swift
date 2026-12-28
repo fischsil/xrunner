@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 public enum Action: String, CaseIterable, Sendable {
     case check, bake, verify, run, unregister
@@ -39,8 +38,8 @@ public struct Engine: Sendable {
 
     func prepared(_ action: Action, ready: () -> Void = {}) async throws {
         let state = config.stateRoot
-        let (home, cache) = ("\(state)/tart", "\(state)/cache")
-        for directory in [state, home, cache] { try SecureFile.privateDirectory(directory) }
+        let (home, cache, logs) = ("\(state)/tart", "\(state)/cache", JobLog.directory(in: state))
+        for directory in [state, home, cache, logs] { try SecureFile.privateDirectory(directory) }
         if action == .check {
             try await each(connect(config)) { try await $0.check() }
             return say("ok")
@@ -49,7 +48,10 @@ public struct Engine: Sendable {
         let lock = try lock(state)
         defer { close(lock) }
         ready()
-        let tart = try Tart(tools: config.tools, home: home, network: config.network) {
+        let tart = try Tart(
+            tools: config.tools, home: home, network: config.network,
+            showWindow: config.vm.showWindow
+        ) {
             [monitor] download in
             monitor.update { $0.download = download }
         }
@@ -69,7 +71,9 @@ public struct Engine: Sendable {
         if let failure { throw failure }
     }
 
-    private func work(_ action: Action, _ tart: Tart, _ cache: String) async throws {
+    private func work(_ action: Action, _ tart: Tart, _ cache: String)
+        async throws
+    {
         let spec = try ImageSpec(config)
         guard
             let image = try await untilStopped({ [config] in
@@ -100,6 +104,9 @@ public struct Engine: Sendable {
     private func serve(_ tart: Tart, _ image: String) async throws {
         monitor.enter(.connecting)
         let githubs = try connect(config)
+        monitor.update {
+            $0.repositories = githubs.map { Snapshot.Repository($0.target, .connecting) }
+        }
         guard
             try await untilStopped({ [config] in
                 try await each(githubs) { github in
@@ -115,12 +122,11 @@ public struct Engine: Sendable {
             bootTimeout: config.vm.bootTimeout, idleTimeout: config.vm.idleTimeout,
             jobTimeout: config.vm.jobTimeout,
             allowedRepositories: config.github.allowedRepositories,
-            origin: githubs[0].target.origin)
+            origin: githubs[0].target.origin, state: config.stateRoot)
         let scaler = Scaler(settings, vms: tart, githubs: githubs, monitor: monitor)
-        let connections = Connections(githubs.map(\.target.name), monitor)
         await withTaskGroup { group in
             for (source, github) in githubs.enumerated() {
-                group.addTask { await keepListening(github, source, scaler, connections) }
+                group.addTask { await keepListening(github, source, scaler) }
             }
         }
         Log.info("shutting down")
@@ -129,7 +135,7 @@ public struct Engine: Sendable {
     }
 
     private func keepListening(
-        _ github: GitHub, _ source: Int, _ scaler: Scaler, _ connections: Connections
+        _ github: GitHub, _ source: Int, _ scaler: Scaler
     ) async {
         let owner = hostName()
         let time = SystemTime()
@@ -142,7 +148,7 @@ public struct Engine: Sendable {
                         try await github.openSession(owner: owner)
                     })
                 else { return }
-                connections.set(source, .open)
+                monitor.setConnection(source, .connected)
                 defer {
                     do { try await withLimit(.seconds(10)) { try await session.close() } } catch {
                         Log.warn("cannot close the message session: \(error)")
@@ -153,7 +159,7 @@ public struct Engine: Sendable {
                 failures = time.now() - begin > .seconds(300) ? 0 : failures + 1
                 let wait = backoff(failures)
                 await scaler.disconnected(source)
-                connections.set(source, .lost("\(error)"))
+                monitor.setConnection(source, .lost, "\(error)")
                 Log.warn(
                     "lost the message session github=\(github.target.name) retry_in=\(wait): "
                         + "\(error)")
@@ -197,38 +203,6 @@ private func each(
     }
     let text = problems.sorted { $0.0 < $1.0 }.map(\.1).joined(separator: "\n")
     try require(problems.isEmpty, text)
-}
-
-private final class Connections: Sendable {
-    enum State: Equatable {
-        case connecting, open
-        case lost(String)
-    }
-
-    private let names: [String]
-    private let monitor: Monitor
-    private let states: Mutex<[State]>
-
-    init(_ names: [String], _ monitor: Monitor) {
-        self.names = names
-        self.monitor = monitor
-        states = Mutex(names.map { _ in .connecting })
-    }
-
-    func set(_ index: Int, _ state: State) {
-        states.withLock { states in
-            states[index] = state
-            let problems = zip(names, states).compactMap { name, state -> String? in
-                guard case .lost(let problem) = state else { return nil }
-                return "\(name): \(problem)"
-            }
-            if !problems.isEmpty {
-                monitor.enter(.reconnecting, error: Failure(problems.joined(separator: "\n")))
-            } else if !states.contains(.connecting) {
-                monitor.enter(.waiting)
-            }
-        }
-    }
 }
 
 private func hostName() -> String {

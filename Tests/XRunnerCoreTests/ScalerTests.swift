@@ -11,16 +11,21 @@ private struct Rig {
     let monitor = Monitor()
     let time = TestTime()
     let scaler: Scaler
+    let state: TemporaryDirectory
 
-    init(_ max: Int, warm: Int = 0) {
+    init(_ max: Int, warm: Int = 0) throws {
+        state = try TemporaryDirectory()
+        try SecureFile.privateDirectory(state.file("logs"))
         let settings = Scaler.Settings(
             image: "image-1", max: max, warm: warm, bootTimeout: .seconds(300),
             idleTimeout: .seconds(3600), jobTimeout: .seconds(7200),
-            allowedRepositories: ["org/app"], origin: "https://github.com")
+            allowedRepositories: ["org/app"], origin: "https://github.com",
+            state: state.path)
         scaler = Scaler(
             settings, vms: vms, githubs: [github, second], monitor: monitor, time: time)
     }
 
+    var jobs: [JobRecord] { JobHistory(in: state.path).jobs }
     var phases: [Snapshot.Phase] { monitor.snapshot.vms.map(\.phase) }
 
     func send(_ assigned: Int, _ events: [JobEvent] = [], from source: Int = 0) async throws {
@@ -74,7 +79,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
 
 @Suite struct ScalerTests {
     @Test func oneVMPerJobAndNeverReused() async throws {
-        let rig = Rig(2)
+        let rig = try Rig(2)
         try await rig.send(1, [.available(job())])
         #expect(rig.queue.acquired.withLock { $0 } == [7])
         let first = try await rig.idleVM()
@@ -95,7 +100,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func neverExceedsTheLimit() async throws {
-        let rig = Rig(2, warm: 1)
+        let rig = try Rig(2, warm: 1)
         for assigned in [50, Int.max, 50] { try await rig.send(assigned) }
         try await eventually { rig.vms.names.count == 2 }
         try await settle()
@@ -103,7 +108,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func destroysAVMThatOutlivesItsJob() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         let vm = try await rig.startVM()
         try await rig.send(1, [.started(job(vm))])
         try await rig.send(0, [.completed(job(vm))])
@@ -114,7 +119,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func startsTheNextJobAfterTheSlotIsFree() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         let vm = try await rig.startVM()
         try await rig.send(2, [.started(job(vm))])
         try await rig.send(1, [.completed(job(vm))])
@@ -125,7 +130,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func refusesOtherRepositories() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         try await rig.send(0, [.available(job("", "evil"))])
         #expect(rig.queue.acquired.withLock { $0 }.isEmpty)
         let vm = try await rig.startVM()
@@ -134,7 +139,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func failedAcquireReportsAnErrorForRedelivery() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.queue.failures.withLock { $0 = 1 }
         await #expect(throws: Failure.self) { try await rig.send(0, [.available(job())]) }
         try await rig.send(0, [.available(job())])
@@ -142,7 +147,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func enforcesTheJobTimeout() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         let vm = try await rig.startVM()
         try await rig.send(0, [.started(job(vm))])
         try await rig.advance(7199)
@@ -152,7 +157,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func idleVMExpiresUnlessGitHubSaysBusy() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.github.state.withLock { $0.busy = true }
         let vm = try await rig.startVM()
         try await rig.send(0)
@@ -171,7 +176,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func failedDeleteKeepsTheSlot() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         let vm = try await rig.startVM()
         rig.vms.set { $0.destroyFailures = 2 }
         rig.vms.crash(vm)
@@ -189,7 +194,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func backsOffAfterFailedStarts() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.vms.set { $0.failClone = true }
         try await rig.send(1)
         try await rig.gone()
@@ -202,7 +207,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func backsOffWhenTheRunnerExitsWithoutAJob() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.vms.set { $0.failExecute = true }
         try await rig.send(1)
         try await eventually { rig.github.removed == [1] }
@@ -212,7 +217,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func lateMessagesOfAShortJobClearTheBackoff() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         let vm = try await rig.startVM()
         rig.vms.finishJob(vm)
         try await rig.gone()
@@ -224,7 +229,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func destroysAVMThatDoesNotBoot() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.vms.set { $0.neverReady = true }
         try await rig.send(1)
         try await eventually { rig.vms.names.count == 1 }
@@ -234,7 +239,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func shutdownDestroysBootingAndRunningVMs() async throws {
-        let rig = Rig(2)
+        let rig = try Rig(2)
         _ = try await rig.startVM()
         rig.vms.set { $0.neverReady = true }
         try await rig.send(2)
@@ -247,7 +252,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func shutdownReportsVMsThatRemain() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         _ = try await rig.startVM()
         rig.vms.set { $0.destroyFailures = 1000 }
         let shutdown = Task { try await rig.scaler.shutdown(limit: .seconds(60)) }
@@ -256,7 +261,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func publishesEveryPhaseWithoutSecrets() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.vms.set { $0.neverReady = true }
         try await rig.send(1)
         #expect(rig.phases == [.booting])
@@ -279,17 +284,47 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         #expect(rig.phases == [.stopping])
         rig.vms.finishJob(vm)
         try await rig.gone()
-        #expect(rig.monitor.snapshot.recent.map(\.result) == ["succeeded"])
+        #expect(rig.jobs.map(\.result) == ["succeeded"])
+    }
+
+    @Test func keepsTheHistoryOfAllJobs() async throws {
+        let rig = try Rig(1)
+        let vm = try await rig.startVM()
+        var one = job(vm)
+        (one.assigned, one.finished) = (1000, 1065)
+        try await rig.send(1, [.started(one)])
+        #expect(rig.jobs.map(\.result) == [nil])
+        try await rig.send(0, [.completed(one)])
+        one.finished = 2000
+        try await rig.send(0, [.started(one), .completed(one)])
+
+        var late = job("xr-gone")
+        late.result = "failed"
+        try await rig.send(0, [.completed(late)])
+        let jobs = rig.jobs
+        #expect(jobs.map(\.result) == ["failed", "succeeded"])
+        #expect(jobs.map(\.duration) == [nil, .seconds(65)])
+        #expect(rig.monitor.snapshot.historyRevision == 3)
+    }
+
+    @Test func aBrokenHistoryDoesNotStopJobs() async throws {
+        let rig = try Rig(1)
+        try FileManager.default.createDirectory(
+            atPath: rig.state.file("jobs.json"), withIntermediateDirectories: false)
+        let vm = try await rig.startVM()
+        try await rig.send(0, [.started(job(vm)), .completed(job(vm))])
+        #expect(rig.monitor.snapshot.historyRevision == 2)
+        #expect(rig.jobs.isEmpty)
     }
 
     @Test func aBusyRepositoryDoesNotStarveAnother() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         var vm = try await rig.startVM()
         try await rig.send(5, [.started(job(vm))])
         try await rig.send(5, from: 1)
         for (source, first, second) in [(1, 1, 1), (0, 2, 1), (1, 2, 2)] {
             rig.vms.finishJob(vm)
-            try await eventually { !rig.vms.names.contains(vm) }
+            try await eventually { !rig.monitor.snapshot.vms.contains { $0.name == vm } }
             await rig.scaler.polled(1 - source)
             vm = try await rig.idleVM(after: vm)
             #expect(rig.github.created == first && rig.second.created == second)
@@ -298,7 +333,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func anIdleVMGivesWayToAnotherRepository() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         let vm = try await rig.startVM()
         try await rig.send(1, from: 1)
         try await settle()
@@ -310,7 +345,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func aBusyVMKeepsItsSlot() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.github.state.withLock { $0.busy = true }
         let vm = try await rig.startVM()
         try await rig.send(0)
@@ -322,7 +357,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func aBrokenRepositoryDoesNotBlockAnother() async throws {
-        let rig = Rig(1)
+        let rig = try Rig(1)
         rig.vms.set { $0.failClone = true }
         try await rig.send(1)
         try await rig.gone()
@@ -333,7 +368,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
     }
 
     @Test func anOldJobCountStartsNoExtraVM() async throws {
-        let rig = Rig(2)
+        let rig = try Rig(2)
         let vm = try await rig.startVM()
         try await rig.send(1, [.started(job(vm))])
         rig.vms.finishJob(vm)
@@ -353,13 +388,27 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         #expect(rig.vms.names.isEmpty)
     }
 
+    @Test func recordsTheJobLog() async throws {
+        let rig = try Rig(1)
+        rig.vms.set { $0.output = "2026-12-28T22:31:56.7260140Z ##[group]Run make\nok\n" }
+        let vm = try await rig.startVM()
+        try await rig.send(1, [.started(job(vm))])
+        let path = try #require(rig.monitor.snapshot.vms.first?.job?.log)
+        try await eventually { await JobLogReader(path).next()?.lines.count == 2 }
+        rig.vms.finishJob(vm)
+        try await rig.send(0, [.completed(job(vm))])
+        try await rig.gone()
+        #expect(rig.jobs.first?.job.log == path)
+        #expect(try rig.state.read("logs/\(vm).log") == "##[group]Run make\nok\n")
+    }
+
     @Test func linksOnlyPlainRepositoryNames() async throws {
-        let rig = Rig(1)
-        var odd = job("xr-gone", "../../evil?x=\u{202e}")
-        odd.id = "odd"
-        try await rig.send(0, [.completed(odd)])
-        let finished = try #require(rig.monitor.snapshot.recent.first)
-        #expect(finished.job.url == nil)
+        let rig = try Rig(1)
+        let name = "../../evil?x=\u{202e}"
+        let odd = job("xr-gone/../x", name)
+        try await rig.send(0, [.completed(odd), .completed(job("xr-gone", name))])
+        let finished = try #require(rig.jobs.first)
+        #expect(rig.jobs.count == 1 && finished.job.url == nil)
         #expect(!finished.job.repository.contains("\u{202e}"))
     }
 }

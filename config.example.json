@@ -24,9 +24,13 @@
   "vm": {
     "base_image": "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a",
     // "bake_scripts": "/Users/you/Library/Application Support/xrunner/bake.d",
+    // Copies this Xcode into the VM image. It accepts the Xcode license in the VM.
+    // "xcode": "/Applications/Xcode.app",
     "cpus": 4,
     "memory_mb": 8192,
     "max": 1
+    // Show each VM in a window. If you close it, the VM stops and its job fails.
+    // "show_window": true
   },
   "network": {
     // Private networks that jobs can reach. The host itself always stays blocked.

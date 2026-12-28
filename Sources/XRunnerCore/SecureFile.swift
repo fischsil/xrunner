@@ -6,7 +6,9 @@ enum SecureFile {
         case ownerWrites = 0o022
     }
 
-    static func read(_ path: String, _ access: Access, limit: Int) throws -> String {
+    static func read(_ path: String, _ access: Access, from offset: Int = 0, limit: Int) throws
+        -> String
+    {
         let file = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else {
             throw errno == ELOOP
@@ -17,6 +19,9 @@ enum SecureFile {
         guard fstat(file, &info) == 0 else { throw systemError(path) }
         try require(info.st_mode & S_IFMT == S_IFREG, "\(path): must be a regular file")
         try check(path, info, access)
+        guard offset == 0 || lseek(file, off_t(offset), SEEK_SET) >= 0 else {
+            throw systemError(path)
+        }
 
         var bytes: [UInt8] = []
         while true {

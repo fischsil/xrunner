@@ -10,7 +10,10 @@ private let startRunner = #"""
 
 private let completedGrace = Duration.seconds(30)
 private let apiLimit = Duration.seconds(30)
-private let maxRecent = 20
+
+extension Job {
+    fileprivate var isOurs: Bool { runner.hasPrefix(vmPrefix) && isName(runner) }
+}
 
 actor Scaler {
     struct Settings: Sendable {
@@ -22,6 +25,7 @@ actor Scaler {
         var jobTimeout: Duration
         var allowedRepositories: [String]
         var origin: String
+        var state: String
     }
 
     private enum Event: Sendable {
@@ -88,7 +92,7 @@ actor Scaler {
     private var tasks: [String: Task<Void, Never>] = [:]
     private var sources: [Source]
     private var starts = 0
-    private var recent: [Snapshot.FinishedJob] = []
+    private var history: JobHistory
 
     init(
         _ settings: Settings, vms: any VMs, githubs: [any RunnerAPI], monitor: Monitor,
@@ -99,6 +103,7 @@ actor Scaler {
         sources = githubs.map { Source(github: $0) }
         self.monitor = monitor
         self.time = time
+        history = JobHistory(in: settings.state)
     }
 
     func handle(_ queue: some JobQueue, _ message: Message, from source: Int)
@@ -117,9 +122,9 @@ actor Scaler {
         if !wanted.isEmpty { try await queue.acquire(wanted) }
         for event in message.events {
             switch event {
-            case .started(let job): jobStarted(job, source)
-            case .completed(let job): jobCompleted(job, source)
-            case .available, .other: break
+            case .started(let job) where job.isOurs: jobStarted(job, source)
+            case .completed(let job) where job.isOurs: jobCompleted(job, source)
+            default: break
             }
         }
         if let statistics = message.statistics {
@@ -145,19 +150,21 @@ actor Scaler {
             }
         monitor.update {
             $0.vms = list
-            $0.recent = recent
+            $0.historyRevision = history.revision
         }
     }
 
     private func describe(_ job: Job) -> Snapshot.Job {
-        let names = [job.owner, job.repositoryName]
-        let plain = names.allSatisfy { name in
-            !name.isEmpty && name.utf8.allSatisfy { isAlphanumeric($0) || "._-".utf8.contains($0) }
-        }
+        let plain = [job.owner, job.repositoryName].allSatisfy { isName($0) }
         let url = "\(settings.origin)/\(job.repository)/actions/runs/\(job.runID)"
         return Snapshot.Job(
-            id: job.id, name: printable(job.name), repository: printable(job.repository),
-            url: plain && job.runID > 0 ? url : nil)
+            id: job.runner, name: printable(job.name), repository: printable(job.repository),
+            url: plain && job.runID > 0 ? url : nil,
+            log: logPath(job.runner))
+    }
+
+    private func logPath(_ vm: String) -> String {
+        "\(JobLog.directory(in: settings.state))/\(vm).log"
     }
 
     private func isAllowed(_ job: Job) -> Bool {
@@ -166,7 +173,8 @@ actor Scaler {
     }
 
     private func jobStarted(_ job: Job, _ source: Int) {
-        guard var runner = runners[job.runner] else { return clearBackoff(job, source) }
+        if isAllowed(job) { history.started(describe(job), at: job.assigned) }
+        guard var runner = runners[job.runner] else { return clearBackoff(source) }
         guard isAllowed(job) else {
             Log.error(
                 "job is not allowed vm=\(job.runner) "
@@ -190,13 +198,10 @@ actor Scaler {
     }
 
     private func jobCompleted(_ job: Job, _ source: Int) {
-        if job.runner.hasPrefix(vmPrefix), !recent.contains(where: { $0.job.id == job.id }) {
-            let finished = Snapshot.FinishedJob(
-                job: describe(job), result: printable(job.result), finished: unixNow())
-            recent = Array(([finished] + recent).prefix(maxRecent))
-            publish()
-        }
-        guard let runner = runners[job.runner] else { return clearBackoff(job, source) }
+        history.completed(
+            describe(job), printable(job.result), from: job.assigned, to: job.finished)
+        publish()
+        guard let runner = runners[job.runner] else { return clearBackoff(source) }
         guard runner.completed == nil else { return }
         Log.info(
             "job completed vm=\(job.runner) job=\(job.id.debugDescription) "
@@ -209,8 +214,7 @@ actor Scaler {
 
     // A short job can end before its messages arrive, and then its VM was
     // counted as a failed start.
-    private func clearBackoff(_ late: Job, _ source: Int) {
-        guard late.runner.hasPrefix(vmPrefix) else { return }
+    private func clearBackoff(_ source: Int) {
         sources[source].failures = 0
         sources[source].notBefore = nil
     }
@@ -348,6 +352,12 @@ actor Scaler {
                 inbox.yield(.jobEnded("\(error)"))
             }
         }
+        let log = JobLog(logPath(name))
+        let recorder = Task { [vms] in
+            do { try await vms.stream(name, followJobLog, to: log.write) } catch {
+                if !Task.isCancelled { Log.debug("the job log ended vm=\(name): \(error)") }
+            }
+        }
         let watchers = [(stop, Event.stopped), (exited, .vmExited)].map { latch, event in
             Task {
                 try await latch.wait()
@@ -358,7 +368,9 @@ actor Scaler {
         for watcher in watchers { watcher.cancel() }
         runners[name]?.inbox = nil
         job.cancel()
+        recorder.cancel()
         await job.value
+        await recorder.value
         return removed
     }
 

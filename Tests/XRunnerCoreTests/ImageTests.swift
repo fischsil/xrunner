@@ -40,6 +40,30 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         #expect(Array(parts.joined()) == archive)
     }
 
+    @Test func copiesXcodeAndBakesAgainAfterAnUpdate() async throws {
+        let (directory, _) = try setup()
+        var config = try Config.parse(example)
+        config.runner.sha256 = runnerHash
+        config.vm.xcode = directory.file("Xcode.app")
+        #expect(message { try ImageSpec(config) }.contains("is not Xcode"))
+        try SecureFile.privateDirectory(directory.file("Xcode.app/Contents"))
+        func update(_ build: String) throws {
+            let info = ["ProductBuildVersion": build] as NSDictionary
+            try info.write(to: URL(filePath: directory.file("Xcode.app/Contents/version.plist")))
+        }
+        try update("27B52")
+        let vms = FakeVMs()
+        let first = try await ensureImage(vms, ImageSpec(config), cache: directory.path)
+        #expect(vms.called("exec") == 4)
+        #expect(vms.calls.contains { $0.hasSuffix("sharing \(directory.path)/share") })
+        #expect(!FileManager.default.fileExists(atPath: directory.file("share")))
+        #expect(try await ensureImage(vms, ImageSpec(config), cache: directory.path) == first)
+        try update("27C1")
+        #expect(try await ensureImage(vms, ImageSpec(config), cache: directory.path) != first)
+        config.vm.xcode = "Xcode.app"
+        #expect(message { try config.validate() }.contains("vm.xcode"))
+    }
+
     @Test func theImageIDIsStable() throws {
         let id = try ImageSpec(Config.parse(example)).id()
         #expect(id == "6583de16b76824bf")

@@ -361,3 +361,16 @@ struct GitHubRig {
         #expect(apiBase(try github.targets()[0]) == want)
     }
 }
+
+@Test func readsTheTimesOfAJobAndIgnoresBadOnes() throws {
+    func job(_ from: String, _ to: String) throws -> Job {
+        let text = #"{"jobId":"j","runnerAssignTime":\#(from),"finishTime":\#(to)}"#
+        return try JSONDecoder().decode(Job.self, from: Data(text.utf8))
+    }
+    let good = try job(#""1970-01-01T00:16:40.7260140Z""#, #""1970-01-01T00:16:45Z""#)
+    #expect(good.assigned == 1000 && good.finished == 1005)
+    for bad in [#""0001-01-01T00:00:00Z""#, #""soon""#, "7", "null"] {
+        let job = try job(bad, bad)
+        #expect(job.id == "j" && job.assigned == nil && job.finished == nil)
+    }
+}

@@ -10,16 +10,24 @@ enum Input: Sendable {
     case data([UInt8])
 }
 
+let sharedName = "xrunner"
+
 protocol VMs: Sendable {
     func list() async throws -> [String]
     func clone(_ source: String, to name: String) async throws
     func resize(_ name: String, cpus: Int, memoryMB: Int) async throws
     func rename(_ name: String, to newName: String) async throws
-    func start(_ name: String) throws -> Latch
+    func start(_ name: String, sharing directory: String?) throws -> Latch
     func waitReady(_ name: String) async throws
     func execute(_ name: String, _ script: String, _ arguments: [String], _ input: Input)
         async throws -> String
+    func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
+        async throws
     func destroy(_ name: String) async throws
+}
+
+extension VMs {
+    func start(_ name: String) throws -> Latch { try start(name, sharing: nil) }
 }
 
 final class Tart: VMs {
@@ -31,14 +39,16 @@ final class Tart: VMs {
     private let binary: String
     private let environment: [String: String]
     private let network: Config.Network
+    private let showWindow: Bool
     private let running = Mutex<[String: Running]>([:])
     private let onDownload: @Sendable (Snapshot.Download?) -> Void
 
     init(
-        tools: Config.Tools, home: String, network: Config.Network,
+        tools: Config.Tools, home: String, network: Config.Network, showWindow: Bool = false,
         onDownload: @escaping @Sendable (Snapshot.Download?) -> Void = { _ in }
     ) throws {
         self.onDownload = onDownload
+        self.showWindow = showWindow
         let softnet = try realPath(tools.softnet, "softnet")
         let directory = (softnet as NSString).deletingLastPathComponent
         var environment = hostEnvironment()
@@ -104,8 +114,11 @@ final class Tart: VMs {
         try await run("rename", name, newName)
     }
 
-    func start(_ name: String) throws -> Latch {
-        let options = ["--no-graphics", "--no-audio", "--no-clipboard", "--no-usb-accessories"]
+    func start(_ name: String, sharing directory: String?) throws -> Latch {
+        let options =
+            (showWindow ? [] : ["--no-graphics"])
+            + ["--no-audio", "--no-clipboard", "--no-usb-accessories"]
+            + (directory.map { ["--dir=\(sharedName):\($0):ro"] } ?? [])
         let arguments =
             ["run"] + options
             + softnetArguments(network, host: try hostAddresses()) + [name]
@@ -147,6 +160,14 @@ final class Tart: VMs {
         return try await drive(child, "exec", input)
     }
 
+    func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
+        async throws
+    {
+        let child = try Child(
+            binary, ["exec", name, "/bin/zsh", "-lc", script], environment: environment)
+        try await context("tart exec") { try await follow(child) { drain($0, sink) } }
+    }
+
     func destroy(_ name: String) async throws {
         try await context("destroy VM \(name)") {
             try await withLimit(.seconds(120)) { [self] in
@@ -182,25 +203,34 @@ func onThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     }
 }
 
-func collect(_ child: Child) async throws -> Data {
-    @Sendable func read(_ file: Int32?) -> [UInt8] {
-        guard let file else { return [] }
-        defer { close(file) }
-        var bytes: [UInt8] = []
-        while case let chunk = readSome(file), !chunk.isEmpty {
-            if bytes.count < 16 << 20 { bytes += chunk }
-        }
-        return bytes
-    }
+private func drain(_ file: Int32?, _ sink: ([UInt8]) -> Void) {
+    guard let file else { return }
+    defer { close(file) }
+    while case let chunk = readSome(file), !chunk.isEmpty { sink(chunk) }
+}
+
+private func readAll(_ file: Int32?) -> [UInt8] {
+    var bytes: [UInt8] = []
+    drain(file) { if bytes.count < 16 << 20 { bytes += $0 } }
+    return bytes
+}
+
+private func follow<T: Sendable>(
+    _ child: Child, _ read: @escaping @Sendable (Int32?) -> T
+) async throws -> T {
     async let output = onThread { read(child.stdout) }
-    async let errors = onThread { read(child.stderr) }
+    async let errors = onThread { readAll(child.stderr) }
     let problem = await child.waitKillingOnCancel()
     let (out, err) = await (output, errors)
     try Task.checkCancellation()
     if let problem {
         throw Failure("\(problem): \(printable(String(decoding: err.suffix(1024), as: UTF8.self)))")
     }
-    return Data(out)
+    return out
+}
+
+func collect(_ child: Child) async throws -> Data {
+    Data(try await follow(child, readAll))
 }
 
 private func drive(
@@ -249,10 +279,7 @@ private final class OutputPump: Sendable {
             return
         }
         Thread.detachNewThread { [self] in
-            while case let chunk = readSome(file), !chunk.isEmpty {
-                log.withLock { $0.push(chunk) }
-            }
-            close(file)
+            drain(file) { chunk in log.withLock { $0.push(chunk) } }
             log.withLock { $0.endLine() }
             done.fire()
         }

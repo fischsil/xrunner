@@ -23,6 +23,7 @@ final class AppModel {
     private(set) var configProblem: String?
     private(set) var activity = Activity.none
     private(set) var snapshot = Snapshot()
+    private var records: [JobRecord] = []
     private(set) var checkResult: Result<Void, Failure>?
     private(set) var problem: String?
     private(set) var log: [LogLine] = []
@@ -49,6 +50,17 @@ final class AppModel {
     var directory: String { (configPath as NSString).deletingLastPathComponent }
     var isBusy: Bool { snapshot.vms.contains { $0.phase == .busy } }
 
+    var repositories: [Snapshot.Repository] {
+        let isOffline =
+            snapshot.repositories.isEmpty || [.stopping, .stopped].contains(snapshot.stage)
+        return isOffline ? config.github.repositories : snapshot.repositories
+    }
+
+    var history: [JobRecord] {
+        let live = Set(snapshot.vms.compactMap(\.job?.id))
+        return records.filter { $0.result != nil || !live.contains($0.id) }
+    }
+
     func loadConfig() {
         isConfigured = false
         configProblem = nil
@@ -56,10 +68,13 @@ final class AppModel {
         do {
             config = try Config.load(configPath)
             isConfigured = true
+            Task { await loadHistory() }
         } catch {
             configProblem = "\(error)"
         }
     }
+
+    private func loadHistory() async { records = await JobHistory.load(config) }
 
     func save(_ draft: Config, token: String, key: String?) throws {
         var draft = draft.normalized()
@@ -127,6 +142,7 @@ final class AppModel {
             for await line in lines(of: file) {
                 if kind == .running {
                     if let next = try? JSONDecoder().decode(Snapshot.self, from: Data(line.utf8)) {
+                        if next.historyRevision != snapshot.historyRevision { await loadHistory() }
                         snapshot = next
                     }
                 } else {
@@ -155,6 +171,7 @@ final class AppModel {
         } else {
             problem = text
             snapshot.vms = []
+            Task { await loadHistory() }
             snapshot.stage = .stopped
         }
         let handlers = exitHandlers

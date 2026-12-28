@@ -23,6 +23,10 @@ public enum Log {
 }
 
 func printable(_ text: String) -> String {
+    visible(text).trimmingCharacters(in: .whitespaces)
+}
+
+func visible(_ text: some StringProtocol) -> String {
     let kept = text.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
         if scalar.properties.isWhitespace { return " " }
         let visible =
@@ -33,7 +37,7 @@ func printable(_ text: String) -> String {
     }
     var out = String.UnicodeScalarView()
     out.append(contentsOf: kept)
-    return String(out).trimmingCharacters(in: .whitespaces)
+    return String(out)
 }
 
 public func writeAll(_ descriptor: Int32, _ bytes: [UInt8]) -> Bool {

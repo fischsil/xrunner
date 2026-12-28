@@ -126,8 +126,17 @@ struct SettingsView: View {
                     title: "Memory for each VM",
                     value: "\((Double(draft.vm.memoryMB) / 1024).formatted()) GB")
             }
+            Toggle("Copy Xcode from this Mac into the VMs", isOn: usesXcode)
+            if draft.vm.xcode != nil {
+                TextField("Xcode", text: optional($draft.vm.xcode))
+            }
+            Toggle("Show the VM window", isOn: $draft.vm.showWindow)
         } header: {
             Text("Virtual Machines")
+        } footer: {
+            Text(
+                "Xcode is copied when the image is built, and again after each Xcode update. If you close the window of a VM, the VM stops and its job fails."
+            )
         }
         .onChange(of: draft.vm.max) { draft.vm.warm = min(draft.vm.warm, draft.vm.max) }
     }
@@ -190,6 +199,14 @@ struct SettingsView: View {
         }
         .padding()
         .background(.bar)
+    }
+
+    private var usesXcode: Binding<Bool> {
+        Binding {
+            draft.vm.xcode != nil
+        } set: {
+            draft.vm.xcode = $0 ? "/Applications/Xcode.app" : nil
+        }
     }
 
     private var hostMemoryMB: Int { Int(ProcessInfo.processInfo.physicalMemory >> 20) }

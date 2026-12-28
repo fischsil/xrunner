@@ -21,7 +21,7 @@ import Testing
         github.server.on { request in
             guard request.method == "GET", request.path == "/queue" else { return nil }
             Thread.sleep(forTimeInterval: 0.02)
-            let finished = !monitor.snapshot.recent.isEmpty
+            let finished = monitor.snapshot.historyRevision > 0
             guard !finished, let vm = monitor.snapshot.vms.first, vm.phase != .booting else {
                 return .status(202)
             }
@@ -45,12 +45,14 @@ import Testing
         let engine = Engine(config, monitor: monitor, stop: stop) { _ in [github.github] }
         let run = Task { try await engine.prepared(.run) }
         try await eventually("job done") {
-            monitor.snapshot.recent.map(\.result) == ["succeeded"] && monitor.snapshot.vms.isEmpty
+            monitor.snapshot.historyRevision == 2 && monitor.snapshot.vms.isEmpty
         }
         #expect(monitor.snapshot.stage == .waiting)
+        #expect(monitor.snapshot.repositories.map(\.state) == [.connected])
         #expect(await failure { try await engine.prepared(.run) }.contains("another xrunner"))
         stop.fire()
         try await run.value
+        #expect(await JobHistory.load(config).map(\.result) == ["succeeded"])
 
         #expect(github.requests("DELETE", "\(sets)/9/sessions/s1").count == 1)
         #expect(github.requests("DELETE", "/queue/8").count == 1)
@@ -90,6 +92,9 @@ import Testing
                 && monitor.snapshot.stage == .reconnecting
         }
         #expect(monitor.snapshot.error?.hasPrefix("other: ") == true)
+        try await eventually {
+            monitor.snapshot.repositories.map(\.state) == [.connected, .lost]
+        }
         stop.fire()
         try await run.value
         #expect(good.requests("DELETE", "\(sets)/9/sessions/s1").count == 1)
