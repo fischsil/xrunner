@@ -1,10 +1,10 @@
 # xrunner
 
 xrunner runs GitHub Actions jobs in ephemeral macOS VMs on an Apple silicon Mac.
-Each job gets a new VM. xrunner destroys the VM after the job.
+Each job gets a new VM. xrunner destroys the VM after the job. It has a Mac app and a command line tool.
 
 The idea comes from [Graftery](https://github.com/diranged/graftery). The code is new.
-The scale set client follows the protocol of [actions/scaleset](https://github.com/actions/scaleset).
+It is written in Swift and has no third-party packages. The scale set client follows the protocol of [actions/scaleset](https://github.com/actions/scaleset).
 
 ## Security design
 
@@ -19,6 +19,7 @@ The scale set client follows the protocol of [actions/scaleset](https://github.c
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
 | A guest floods the host log | Output is cleaned and limited. |
 | A job hangs | Boot, idle and job timeouts. |
+| The app crashes | The engine is a separate process. It destroys its VMs and stops when the app is gone. |
 
 ### Limits
 
@@ -35,16 +36,21 @@ The scale set client follows the protocol of [actions/scaleset](https://github.c
 ## Install
 
 You need an Apple silicon Mac with macOS 26 or later, Tart 2.43 or later, Softnet 0.26 or later, and
-Rust 1.89 or later.
+Xcode 26 or later.
 
 ```bash
 brew install openai/tools/tart openai/tools/softnet
 softnet=$(realpath /opt/homebrew/bin/softnet)
 sudo chown root:wheel "$softnet" && sudo chmod 4755 "$softnet"
-cargo install --path . --locked
+
+scripts/build-app.sh                   # makes build/XRunner.app
+cp -R build/XRunner.app /Applications/
 ```
 
-Do the `sudo` step again after each Softnet update.
+Do the `sudo` step again after each Softnet update. The build is signed for this Mac only. For another
+Mac, set `CODESIGN_IDENTITY` to your Developer ID and notarize the app.
+
+The command line tool is in the app: `/Applications/XRunner.app/Contents/Helpers/xrunner`.
 
 ## Configure
 
@@ -59,12 +65,16 @@ Do the `sudo` step again after each Softnet update.
    much stronger.
 2. For an organization, create a runner group and select its private repositories. For a repository URL,
    remove `runner_group` from the config.
-3. Create the config, and add the key or the token:
+3. Open the app, fill in **Settings** and save. The app stores the token or the key in a file with
+   mode 0600.
+
+You can also write the config by hand. It is JSON, and it can contain comments. A save in the app
+removes the comments.
 
 ```bash
 dir="$HOME/Library/Application Support/xrunner"
 mkdir -p -m 700 "$dir"
-cp config.example.toml "$dir/config.toml"
+cp config.example.json "$dir/config.json"
 
 # GitHub App
 install -m 600 ~/Downloads/your-app.private-key.pem "$dir/app.pem"
@@ -73,12 +83,18 @@ install -m 600 ~/Downloads/your-app.private-key.pem "$dir/app.pem"
 (umask 077 && read -rs token && printf '%s\n' "$token" > "$dir/token")
 ```
 
-4. Replace all placeholders in `config.toml`. Keep the settings of one credential only.
+Replace all placeholders in `config.json`. Keep the settings of one credential only.
 
 Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
 as the guest user, when it builds the image.
 
 ## Use
+
+In the app, select **Check** and then **Start**. The first start builds the VM image, and the download is
+large. You can close the window. The app stays in the menu bar and continues to run jobs. If you quit
+the app, it destroys the VMs first.
+
+On the command line:
 
 ```bash
 xrunner check    # config, host tools and GitHub login
@@ -107,5 +123,10 @@ GitHub refuses old runners after some time. Update `runner.version` and `runner.
 ## Develop
 
 ```bash
-cargo fmt --check && cargo clippy --all-targets && cargo test
+swift format lint --strict --recursive Sources Tests Package.swift
+swift test
+XRUNNER_DOWNLOAD=1 swift test --filter downloadsThePinnedRunner   # downloads the real runner
 ```
+
+`XRunnerCore` has all the logic. `xrunner` is the command line tool and also the engine of the app.
+`XRunnerApp` starts `xrunner run --events`, and reads its status as JSON lines from stdout.

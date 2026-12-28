@@ -1,0 +1,426 @@
+import Foundation
+
+public struct Config: Codable, Equatable, Sendable {
+    public static let maxMacVMs = 2
+    static let defaultGroup = "default"
+
+    public var github = GitHub()
+    public var runner = Runner()
+    public var vm = VM()
+    public var network = Network()
+    public var tools = Tools()
+    public var stateDirectory: String?
+    public var debug = false
+
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case github, runner, vm, network, tools, debug
+        case stateDirectory = "state_dir"
+    }
+
+    public struct GitHub: Codable, Equatable, Sendable {
+        public var url = ""
+        public var appClientID: String?
+        public var installationID: Int?
+        public var privateKeyFile: String?
+        public var tokenFile: String?
+        public var runnerGroup: String?
+        public var allowDefaultGroup = false
+        public var allowedRepositories: [String] = []
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case url
+            case appClientID = "app_client_id"
+            case installationID = "installation_id"
+            case privateKeyFile = "private_key_file"
+            case tokenFile = "token_file"
+            case runnerGroup = "runner_group"
+            case allowDefaultGroup = "allow_default_group"
+            case allowedRepositories = "allowed_repositories"
+        }
+    }
+
+    public struct Runner: Codable, Equatable, Sendable {
+        public var name = "mac-vm"
+        public var version = "2.339.1"
+        public var sha256 = "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962"
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case name, version, sha256
+        }
+    }
+
+    public struct VM: Codable, Equatable, Sendable {
+        public var baseImage =
+            "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a"
+        public var bakeScripts: String?
+        public var cpus = 4
+        public var memoryMB = 8192
+        public var max = 1
+        public var warm = 0
+        public var bootTimeoutSeconds = 300
+        public var idleTimeoutMinutes = 60
+        public var jobTimeoutMinutes = 360
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case cpus, max, warm
+            case baseImage = "base_image"
+            case bakeScripts = "bake_scripts"
+            case memoryMB = "memory_mb"
+            case bootTimeoutSeconds = "boot_timeout_secs"
+            case idleTimeoutMinutes = "idle_timeout_mins"
+            case jobTimeoutMinutes = "job_timeout_mins"
+        }
+    }
+
+    public struct Network: Codable, Equatable, Sendable {
+        public var allow: [String] = []
+        public var blockInternet = false
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case allow
+            case blockInternet = "block_internet"
+        }
+    }
+
+    public struct Tools: Codable, Equatable, Sendable {
+        public var tart = "/opt/homebrew/bin/tart"
+        public var softnet = "/opt/homebrew/bin/softnet"
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case tart, softnet
+        }
+    }
+
+    struct Target: Equatable {
+        let owner: String
+        let repository: String?
+        let host: String
+        let port: Int?
+
+        var origin: String { "https://\(host)\(port.map { ":\($0)" } ?? "")" }
+        var url: String { "\(origin)/\(owner)\(repository.map { "/\($0)" } ?? "")" }
+    }
+
+    enum Auth: Equatable {
+        case app(clientID: String, installationID: Int, keyFile: String)
+        case token(file: String)
+    }
+
+    public init() {}
+}
+
+private struct AnyKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+extension Decoder {
+    fileprivate func strict<Key: CodingKey & CaseIterable>(_: Key.Type) throws
+        -> KeyedDecodingContainer<Key>
+    {
+        let known = Set(Key.allCases.map(\.stringValue))
+        for key in try container(keyedBy: AnyKey.self).allKeys
+        where !known.contains(key.stringValue) {
+            let path = (codingPath.map(\.stringValue) + [key.stringValue]).joined(separator: ".")
+            throw Failure("\(path): unknown setting")
+        }
+        return try container(keyedBy: Key.self)
+    }
+}
+
+extension KeyedDecodingContainer {
+    fileprivate func read<T: Decodable>(_ key: Key, into value: inout T) throws {
+        if let found = try decodeIfPresent(T.self, forKey: key) { value = found }
+    }
+
+    fileprivate func readRequired<T: Decodable>(_ key: Key, into value: inout T) throws {
+        value = try decode(T.self, forKey: key)
+    }
+}
+
+extension Config {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.readRequired(.github, into: &github)
+        try c.readRequired(.runner, into: &runner)
+        try c.readRequired(.vm, into: &vm)
+        try c.read(.network, into: &network)
+        try c.read(.tools, into: &tools)
+        try c.read(.stateDirectory, into: &stateDirectory)
+        try c.read(.debug, into: &debug)
+    }
+}
+
+extension Config.GitHub {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.readRequired(.url, into: &url)
+        try c.read(.appClientID, into: &appClientID)
+        try c.read(.installationID, into: &installationID)
+        try c.read(.privateKeyFile, into: &privateKeyFile)
+        try c.read(.tokenFile, into: &tokenFile)
+        try c.read(.runnerGroup, into: &runnerGroup)
+        try c.read(.allowDefaultGroup, into: &allowDefaultGroup)
+        try c.read(.allowedRepositories, into: &allowedRepositories)
+    }
+}
+
+extension Config.Runner {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.readRequired(.name, into: &name)
+        try c.readRequired(.version, into: &version)
+        try c.readRequired(.sha256, into: &sha256)
+    }
+}
+
+extension Config.VM {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.readRequired(.baseImage, into: &baseImage)
+        try c.read(.bakeScripts, into: &bakeScripts)
+        try c.read(.cpus, into: &cpus)
+        try c.read(.memoryMB, into: &memoryMB)
+        try c.read(.max, into: &max)
+        try c.read(.warm, into: &warm)
+        try c.read(.bootTimeoutSeconds, into: &bootTimeoutSeconds)
+        try c.read(.idleTimeoutMinutes, into: &idleTimeoutMinutes)
+        try c.read(.jobTimeoutMinutes, into: &jobTimeoutMinutes)
+    }
+}
+
+extension Config.Network {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.read(.allow, into: &allow)
+        try c.read(.blockInternet, into: &blockInternet)
+    }
+}
+
+extension Config.Tools {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.read(.tart, into: &tart)
+        try c.read(.softnet, into: &softnet)
+    }
+}
+
+extension Config {
+    public static var defaultDirectory: String {
+        NSHomeDirectory() + "/Library/Application Support/xrunner"
+    }
+
+    public static var defaultPath: String { defaultDirectory + "/config.json" }
+
+    public static func load(_ path: String) throws -> Self {
+        let text = try SecureFile.read(path, .ownerWrites, limit: 1 << 20)
+        return try context(path) { try parse(text) }
+    }
+
+    static func parse(_ text: String) throws -> Self {
+        let decoder = JSONDecoder()
+        decoder.allowsJSON5 = true
+        let config: Self
+        do {
+            config = try decoder.decode(Self.self, from: Data(text.utf8))
+        } catch let error as DecodingError {
+            throw Failure(explain(error))
+        }
+        try config.validate()
+        return config
+    }
+
+    public func save(_ path: String) throws {
+        try validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let text = String(decoding: try encoder.encode(self), as: UTF8.self)
+        try SecureFile.replace(path, text + "\n")
+    }
+
+    var stateRoot: String { stateDirectory ?? Self.defaultDirectory }
+
+    public func validate() throws {
+        try github.validate()
+        try runner.validate()
+        try vm.validate()
+        try network.validate()
+        try require(isAbsolute(tools.tart), "tools.tart: must be an absolute path")
+        try require(
+            isAbsolute(tools.softnet) && tools.softnet.hasSuffix("/softnet"),
+            "tools.softnet: must be an absolute path to a file named softnet")
+        try require(
+            stateDirectory.map(isAbsolute) ?? true, "state_dir: must be an absolute path")
+    }
+
+    private static func explain(_ error: DecodingError) -> String {
+        func path(_ keys: [any CodingKey]) -> String {
+            keys.isEmpty ? "config" : keys.map(\.stringValue).joined(separator: ".")
+        }
+        switch error {
+        case .keyNotFound(let key, let c): return "\(path(c.codingPath + [key])): is missing"
+        case .typeMismatch(_, let c), .valueNotFound(_, let c):
+            return "\(path(c.codingPath)): \(c.debugDescription)"
+        case .dataCorrupted(let c):
+            let detail = (c.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey]
+            return "\(path(c.codingPath)): \(detail ?? c.debugDescription)"
+        @unknown default: return "the config is not valid"
+        }
+    }
+}
+
+extension Config.GitHub {
+    fileprivate func validate() throws {
+        let target = try target()
+        _ = try auth()
+        switch (target.repository, runnerGroup) {
+        case (.some, .some):
+            throw Failure("github.runner_group: only valid for an organization URL")
+        case (nil, nil):
+            throw Failure("github.runner_group: required for an organization URL")
+        case (nil, let group?) where group.lowercased() == Config.defaultGroup:
+            try require(
+                allowDefaultGroup,
+                "github.runner_group: every repository can use the default group, "
+                    + "set allow_default_group to true to accept that")
+        default: break
+        }
+        for name in allowedRepositories {
+            let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+            try require(
+                parts.count == 2 && parts[0].lowercased() == target.owner.lowercased()
+                    && isName(parts[1]),
+                "github.allowed_repositories: \(name.debugDescription) must be "
+                    + "\"\(target.owner)/<repository>\"")
+        }
+    }
+
+    public var isRepository: Bool {
+        (try? target().repository) != nil
+    }
+
+    func auth() throws -> Config.Auth {
+        switch (appClientID, installationID, privateKeyFile, tokenFile) {
+        case (nil, nil, nil, let file?):
+            try require(isAbsolute(file), "github.token_file: must be an absolute path")
+            return .token(file: file)
+        case (let clientID?, let installationID?, let keyFile?, nil):
+            try require(!clientID.isEmpty, "github.app_client_id: must not be empty")
+            try require(installationID > 0, "github.installation_id: must be positive")
+            try require(isAbsolute(keyFile), "github.private_key_file: must be an absolute path")
+            return .app(clientID: clientID, installationID: installationID, keyFile: keyFile)
+        default:
+            throw Failure(
+                "github: set either token_file, or all of app_client_id, installation_id "
+                    + "and private_key_file")
+        }
+    }
+
+    func target() throws -> Config.Target {
+        guard let url = URLComponents(string: url), url.scheme?.lowercased() == "https",
+            let host = url.percentEncodedHost?.lowercased(), !host.isEmpty,
+            host.utf8.allSatisfy({ isAlphanumeric($0) || $0 == 0x2E || $0 == 0x2D }),
+            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { throw Failure("github.url: must be a plain https URL") }
+        let path = url.percentEncodedPath.trimmingCharacters(in: ["/"])
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let valid =
+            (1...2).contains(parts.count) && parts.allSatisfy(isName)
+            && !(parts.count == 2 && parts[0].lowercased() == "enterprises")
+        try require(valid, "github.url: must point to one organization or one repository")
+        return Config.Target(
+            owner: String(parts[0]), repository: parts.count == 2 ? String(parts[1]) : nil,
+            host: host, port: url.port == 443 ? nil : url.port)
+    }
+}
+
+extension Config.Runner {
+    fileprivate func validate() throws {
+        try require(
+            isName(name) && name.utf8.count <= 63,
+            "runner.name: use letters, digits, '.', '_' and '-'")
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        try require(
+            parts.count == 3
+                && parts.allSatisfy {
+                    !$0.isEmpty && $0.utf8.allSatisfy { (0x30...0x39).contains($0) }
+                },
+            "runner.version: must look like 2.339.1")
+        try require(isSHA256(sha256), "runner.sha256: must be 64 lowercase hex digits")
+    }
+}
+
+extension Config.VM {
+    var bootTimeout: Duration { .seconds(bootTimeoutSeconds) }
+    var idleTimeout: Duration { .seconds(idleTimeoutMinutes * 60) }
+    var jobTimeout: Duration { .seconds(jobTimeoutMinutes * 60) }
+
+    fileprivate func validate() throws {
+        let parts = baseImage.components(separatedBy: "@sha256:")
+        let pinned =
+            parts.count == 2 && isSHA256(parts[1]) && parts[0].contains("/")
+            && (parts[0].utf8.first.map(isAlphanumeric) ?? false)
+            && parts[0].utf8.allSatisfy { isAlphanumeric($0) || "._-/:".utf8.contains($0) }
+        try require(pinned, "vm.base_image: must be pinned as registry/name@sha256:<digest>")
+        let limit = Config.maxMacVMs
+        try require(
+            (1...limit).contains(max),
+            "vm.max: must be 1 or \(limit), macOS runs at most \(limit) macOS VMs")
+        try require(warm >= 0, "vm.warm: must not be negative")
+        try require(warm <= max, "vm.warm: must not exceed vm.max")
+        try require((1...1024).contains(cpus), "vm.cpus: must be between 1 and 1024")
+        try require(
+            (4096...(1 << 24)).contains(memoryMB), "vm.memory_mb: must be at least 4096")
+        for (name, value, limit) in [
+            ("boot_timeout_secs", bootTimeoutSeconds, 3600),
+            ("idle_timeout_mins", idleTimeoutMinutes, 7 * 24 * 60),
+            ("job_timeout_mins", jobTimeoutMinutes, 5 * 24 * 60),
+        ] {
+            try require(
+                (1...limit).contains(value), "vm.\(name): must be between 1 and \(limit)")
+        }
+        try require(
+            bakeScripts.map(isAbsolute) ?? true, "vm.bake_scripts: must be an absolute path")
+    }
+}
+
+extension Config.Network {
+    fileprivate func validate() throws {
+        for text in allow {
+            guard let net = Subnet(text) else {
+                throw Failure("network.allow: \(text.debugDescription) is not an IPv4 network")
+            }
+            try require(
+                net.network == net.address,
+                "network.allow: \(net) has host bits, use \(net.network)/\(net.prefix)")
+            try require(net.prefix >= 8, "network.allow: \(net) is wider than /8")
+        }
+        try require(
+            !blockInternet || !allow.isEmpty,
+            "network.block_internet: needs network.allow entries that include GitHub")
+    }
+}
+
+func isAlphanumeric(_ byte: UInt8) -> Bool {
+    switch byte {
+    case 0x30...0x39, 0x41...0x5A, 0x61...0x7A: true
+    default: false
+    }
+}
+
+private func isName(_ text: some StringProtocol) -> Bool {
+    guard let first = text.utf8.first, first != 0x2D else { return false }
+    return text.utf8.allSatisfy { isAlphanumeric($0) || "._-".utf8.contains($0) }
+        && !text.utf8.allSatisfy { $0 == 0x2E }
+}
+
+private func isSHA256(_ text: String) -> Bool {
+    text.utf8.count == 64
+        && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+}
+
+private func isAbsolute(_ path: String) -> Bool {
+    path.hasPrefix("/") && !path.utf8.contains(0)
+}

@@ -1,0 +1,117 @@
+import Foundation
+
+let verifyPrefix = "verify-"
+
+private let addresses = #"""
+    set -e
+    echo "$(route -n get default | awk '/gateway:/ {print $2}') $(ipconfig getifaddr en0)"
+    """#
+
+private let internet = "curl -sS -o /dev/null --max-time 20 https://github.com"
+
+private let connect = #"""
+    command -v nc > /dev/null || { echo missing; exit; }
+    if nc -z -G 3 -w 3 "$1" "$2" 2> /dev/null; then echo open; else echo blocked; fi
+    """#
+
+func verify(_ vms: some VMs, image: String, boot: Duration, reachesInternet: Bool) async throws {
+    let vm = verifyPrefix + String(getpid())
+    let result: Result<Void, any Error>
+    do {
+        try await vms.clone(image, to: vm)
+        let exited = try vms.start(vm)
+        try await unless(exited, "the VM exited") {
+            try await runChecks(vms, vm, boot, reachesInternet)
+        }
+        result = .success(())
+    } catch { result = .failure(error) }
+    if !Task.isCancelled { try await vms.destroy(vm) }
+    try result.get()
+}
+
+private func runChecks(_ vms: some VMs, _ vm: String, _ boot: Duration, _ reachesInternet: Bool)
+    async throws
+{
+    try await withLimit(boot, "boot timeout") { try await vms.waitReady(vm) }
+    let output = try await vms.execute(vm, addresses, [], .none)
+    let found = output.split(whereSeparator: \.isWhitespace).suffix(2).compactMap { IPv4($0) }
+    guard found.count == 2 else { throw Failure("cannot read the guest addresses") }
+    let (gateway, guest) = (found[0], found[1])
+
+    if reachesInternet {
+        _ = try await context("the guest cannot reach GitHub") {
+            try await vms.execute(vm, internet, [], .none)
+        }
+        say("ok    guest resolves DNS and reaches https://github.com")
+    }
+
+    let (listener, port) = try listenOnAllAddresses()
+    defer { close(listener) }
+    var tested = 0
+    var failures = 0
+    for ip in Set(try hostAddresses() + [gateway]).sorted() {
+        guard await connects(ip, port) else {
+            say("skip  \(ip): the host cannot reach its own test port there")
+            continue
+        }
+        let answer = try await vms.execute(vm, connect, ["\(ip)", "\(port)"], .none)
+        let blocked = answer.hasSuffix("blocked")
+        say("\(blocked ? "ok   " : "FAIL ") guest to host \(ip)")
+        tested += 1
+        failures += blocked ? 0 : 1
+    }
+    try require(tested > 0, "no host address could be tested")
+
+    let blocked = await !connects(guest, 22)
+    say("\(blocked ? "ok   " : "FAIL ") host to guest \(guest) port 22")
+    failures += blocked ? 0 : 1
+    try require(failures == 0, "\(failures) isolation checks failed")
+}
+
+private func listenOnAllAddresses() throws -> (Int32, UInt16) {
+    let socket = socket(AF_INET, SOCK_STREAM, 0)
+    guard socket >= 0 else { throw systemError("open a test port") }
+    _ = fcntl(socket, F_SETFD, FD_CLOEXEC)
+    var address = IPv4(bits: 0).socketAddress
+    var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let ready = withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(socket, $0, size) == 0 && listen(socket, 16) == 0
+                && getsockname(socket, $0, &size) == 0
+        }
+    }
+    guard ready else {
+        defer { close(socket) }
+        throw systemError("open a test port")
+    }
+    return (socket, UInt16(bigEndian: address.sin_port))
+}
+
+func connects(_ ip: IPv4, _ port: UInt16) async -> Bool {
+    await onThread {
+        let socket = socket(AF_INET, SOCK_STREAM, 0)
+        guard socket >= 0 else { return false }
+        defer { close(socket) }
+        _ = fcntl(socket, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(socket, F_SETFL, O_NONBLOCK)
+        var address = ip.socketAddress
+        address.sin_port = port.bigEndian
+        let started = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if started == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var poller = pollfd(fd: socket, events: Int16(POLLOUT), revents: 0)
+        guard poll(&poller, 1, 3000) == 1 else { return false }
+        var error: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size)
+        return error == 0
+    }
+}
+
+public func say(_ text: String) {
+    _ = writeAll(STDOUT_FILENO, Array("\(text)\n".utf8))
+}

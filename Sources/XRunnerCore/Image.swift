@@ -1,0 +1,188 @@
+import CryptoKit
+import Foundation
+import Synchronization
+
+private let imagePrefix = "image-"
+let bakePrefix = "bake-"
+private let maxArchive = 1 << 30
+
+private let installRunner = #"""
+    set -e
+    rm -rf "$HOME/actions-runner"
+    mkdir -m 700 "$HOME/actions-runner"
+    tar -xzf - -C "$HOME/actions-runner"
+    test -x "$HOME/actions-runner/run.sh"
+    """#
+
+private let runScript = #"""
+    set -e
+    f=$(mktemp)
+    cat > "$f"
+    /bin/bash "$f" < /dev/null
+    rm -f "$f"
+    """#
+
+private let shutDown = "sync; exec sudo -n /sbin/shutdown -h now"
+
+struct ImageSpec: Encodable, Sendable {
+    struct Script: Encodable, Sendable {
+        let name: String
+        let content: String
+    }
+
+    let base: String
+    let runnerVersion: String
+    var runnerSHA256: String
+    var scripts: [Script]
+    let cpus: Int
+    let memoryMB: Int
+    let bootTimeout: Duration
+
+    enum CodingKeys: CodingKey {
+        case base, runnerVersion, runnerSHA256, scripts, cpus, memoryMB
+    }
+
+    init(_ config: Config) throws {
+        base = config.vm.baseImage
+        runnerVersion = config.runner.version
+        runnerSHA256 = config.runner.sha256
+        scripts = try config.vm.bakeScripts.map(loadScripts) ?? []
+        cpus = config.vm.cpus
+        memoryMB = config.vm.memoryMB
+        bootTimeout = config.vm.bootTimeout
+    }
+
+    func id() throws -> String {
+        struct Input: Encodable {
+            let commands = [installRunner, runScript]
+            let spec: ImageSpec
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(hex(SHA256.hash(data: try encoder.encode(Input(spec: self)))).prefix(16))
+    }
+
+    var runnerURL: String {
+        "https://github.com/actions/runner/releases/download/v\(runnerVersion)/"
+            + "actions-runner-osx-arm64-\(runnerVersion).tar.gz"
+    }
+}
+
+private func loadScripts(_ directory: String) throws -> [ImageSpec.Script] {
+    try SecureFile.checkDirectory(directory, .ownerWrites)
+    return try FileManager.default.contentsOfDirectory(atPath: directory)
+        .filter { $0.hasSuffix(".sh") }.sorted()
+        .map { name in
+            let path = "\(directory)/\(name)"
+            return ImageSpec.Script(
+                name: name, content: try SecureFile.read(path, .ownerWrites, limit: 1 << 20))
+        }
+}
+
+func ensureImage(_ vms: some VMs, _ spec: ImageSpec, cache: String, http: HTTP = HTTP())
+    async throws -> String
+{
+    let id = try spec.id()
+    let name = imagePrefix + id
+    let existing = try await vms.list()
+    if existing.contains(name) { return name }
+
+    Log.info(
+        "baking image, a new base image takes a long download image=\(name) base=\(spec.base)")
+    let archive = try await fetchRunner(
+        spec.runnerURL, sha256: spec.runnerSHA256, cache: cache, http: http)
+    let draft = bakePrefix + id
+    do {
+        try await context("bake image") { try await bake(vms, spec, draft, archive) }
+    } catch {
+        if !Task.isCancelled {
+            do { try await vms.destroy(draft) } catch { Log.warn("\(error)") }
+        }
+        throw error
+    }
+    // The final name appears only after a complete bake, so a crash cannot
+    // leave a partial image that looks valid.
+    try await vms.rename(draft, to: name)
+    for old in existing where old.hasPrefix(imagePrefix) {
+        Log.info("removing old image image=\(old)")
+        do { try await vms.destroy(old) } catch { Log.warn("\(error)") }
+    }
+    return name
+}
+
+private func bake(_ vms: some VMs, _ spec: ImageSpec, _ vm: String, _ archive: String) async throws
+{
+    try await vms.clone(spec.base, to: vm)
+    try await vms.resize(vm, cpus: spec.cpus, memoryMB: spec.memoryMB)
+    let exited = try vms.start(vm)
+    try await unless(exited, "the VM exited during the bake") {
+        try await withLimit(spec.bootTimeout, "boot timeout") { try await vms.waitReady(vm) }
+        Log.info("installing runner version=\(spec.runnerVersion)")
+        _ = try await context("install runner") {
+            try await vms.execute(vm, installRunner, [], .file(archive))
+        }
+        for script in spec.scripts {
+            Log.info("running bake script script=\(script.name)")
+            _ = try await context("bake script \(script.name)") {
+                try await vms.execute(vm, runScript, [], .text(script.content))
+            }
+        }
+    }
+    let problem = "the VM did not shut down, does the guest user have passwordless sudo?"
+    try await withLimit(.seconds(180), problem) {
+        _ = try? await vms.execute(vm, shutDown, [], .none)
+        try await exited.wait()
+    }
+}
+
+func fetchRunner(_ url: String, sha256: String, cache: String, http: HTTP) async throws -> String {
+    let path = "\(cache)/\(sha256).tar.gz"
+    if !FileManager.default.fileExists(atPath: path) {
+        try await context("download \(url)") {
+            try await download(url, sha256: sha256, to: path, http: http)
+        }
+    }
+    let found = await onThread { () -> String? in
+        let file = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        var hash = SHA256()
+        while case let chunk = readSome(file, 1 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+        return hex(hash.finalize())
+    }
+    try require(
+        found == sha256, "\(path): content does not match its pinned sha256, delete the file")
+    return path
+}
+
+private func download(_ url: String, sha256: String, to path: String, http: HTTP) async throws {
+    struct Progress {
+        var hash = SHA256()
+        var size = 0
+    }
+    let partial = path + ".partial"
+    let file = try SecureFile.createPrivate(partial)
+    defer { close(file) }
+    let progress = Shared(Mutex(Progress()))
+    let request = URLRequest(url: try URL(string: url).orThrow("invalid URL"))
+    let reply = try await http.stream(request, timeout: .seconds(1800), redirects: true) { chunk in
+        try progress.value.withLock {
+            $0.size += chunk.count
+            try require($0.size <= maxArchive, "the archive is too large")
+            $0.hash.update(data: chunk)
+            try require(writeAll(file, Array(chunk)), "cannot write \(partial)")
+        }
+    }
+    let got = progress.value.withLock { hex($0.hash.finalize()) }
+    guard reply.status == 200, got == sha256 else {
+        unlink(partial)
+        throw Failure(
+            reply.status == 200
+                ? "sha256 is \(got), the config pins \(sha256)" : "HTTP status \(reply.status)")
+    }
+    guard rename(partial, path) == 0 else { throw systemError("rename \(partial)") }
+}
+
+func hex(_ bytes: some Sequence<UInt8>) -> String {
+    bytes.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+}

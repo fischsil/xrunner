@@ -1,0 +1,33 @@
+{
+  "github": {
+    // An organization URL (recommended) or a repository URL.
+    "url": "https://github.com/your-org",
+    // Option A: a GitHub App. The key file must have mode 0600.
+    "app_client_id": "Iv23xxxxxxxxxxxxxxxx",
+    "installation_id": 12345678,
+    "private_key_file": "/Users/you/Library/Application Support/xrunner/app.pem",
+    // Option B: a fine-grained personal access token in a file with mode 0600.
+    // "token_file": "/Users/you/Library/Application Support/xrunner/token",
+    // Give this group access only to private repositories that you trust.
+    "runner_group": "macos",
+    "allowed_repositories": ["your-org/app"]
+  },
+  "runner": {
+    // Workflows use this name in `runs-on`.
+    "name": "mac-vm",
+    // From https://github.com/actions/runner/releases
+    "version": "2.339.1",
+    "sha256": "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962"
+  },
+  "vm": {
+    "base_image": "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a",
+    // "bake_scripts": "/Users/you/Library/Application Support/xrunner/bake.d",
+    "cpus": 4,
+    "memory_mb": 8192,
+    "max": 1
+  },
+  "network": {
+    // Private networks that jobs can reach. The host itself always stays blocked.
+    "allow": []
+  }
+}

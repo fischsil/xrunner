@@ -1,0 +1,291 @@
+import Foundation
+import Testing
+
+@testable import XRunnerCore
+
+private struct Rig {
+    let vms = FakeVMs()
+    let github = FakeGitHub()
+    let queue = FakeQueue()
+    let monitor = Monitor()
+    let time = TestTime()
+    let scaler: Scaler
+
+    init(_ max: Int, warm: Int = 0) {
+        let settings = Scaler.Settings(
+            image: "image-1", max: max, warm: warm, bootTimeout: .seconds(300),
+            idleTimeout: .seconds(3600), jobTimeout: .seconds(7200),
+            allowedRepositories: ["org/app"], origin: "https://github.com")
+        scaler = Scaler(settings, vms: vms, github: github, monitor: monitor, time: time)
+    }
+
+    var phases: [Snapshot.Phase] { monitor.snapshot.vms.map(\.phase) }
+
+    func send(_ assigned: Int, _ events: [JobEvent] = []) async throws {
+        let statistics = Statistics(assignedJobs: assigned)
+        try await scaler.handle(queue, Message(id: 1, statistics: statistics, events: events))
+    }
+
+    func startVM() async throws -> String {
+        try await send(1)
+        return try await idleVM()
+    }
+
+    func idleVM(after old: String? = nil) async throws -> String {
+        try await eventually("a VM waits for a job") {
+            guard let vm = monitor.snapshot.vms.first else { return false }
+            return vm.name != old && vm.phase == .idle && vms.called("exec \(vm.name)") == 1
+        }
+        let names = vms.names
+        #expect(names.count == 1)
+        return try #require(names.first)
+    }
+
+    func gone() async throws {
+        try await eventually("no VM") { vms.names.isEmpty && monitor.snapshot.vms.isEmpty }
+    }
+
+    func advance(_ seconds: Int) async throws {
+        try await settle()
+        time.advance(.seconds(seconds))
+        try await settle()
+    }
+}
+
+private func settle() async throws {
+    try await Task.sleep(for: .milliseconds(50))
+}
+
+private func job(_ runner: String = "", _ repository: String = "app") -> Job {
+    var job = Job()
+    job.requestID = 7
+    job.owner = "org"
+    job.repositoryName = repository
+    job.runner = runner
+    job.id = "j1"
+    job.name = "build"
+    job.runID = 42
+    job.result = "succeeded"
+    return job
+}
+
+@Suite struct ScalerTests {
+    @Test func oneVMPerJobAndNeverReused() async throws {
+        let rig = Rig(2)
+        try await rig.send(1, [.available(job())])
+        #expect(rig.queue.acquired.withLock { $0 } == [7])
+        let first = try await rig.idleVM()
+        #expect(rig.vms.secrets == ["jit-\(first)\n"])
+        #expect(!rig.vms.calls.contains { $0.contains("jit-") })
+
+        try await rig.send(1, [.started(job(first))])
+        try await rig.send(1, [.started(job(first))])
+        try await settle()
+        #expect(rig.vms.names == [first])
+
+        rig.vms.finishJob(first)
+        try await rig.gone()
+        try await settle()
+        #expect(rig.vms.called("clone") == 1)
+        try await rig.send(1, [.completed(job(first))])
+        #expect(try await rig.idleVM() != first)
+    }
+
+    @Test func neverExceedsTheLimit() async throws {
+        let rig = Rig(2, warm: 1)
+        for assigned in [50, Int.max, 50] { try await rig.send(assigned) }
+        try await eventually { rig.vms.names.count == 2 }
+        try await settle()
+        #expect(rig.vms.called("clone") == 2)
+    }
+
+    @Test func destroysAVMThatOutlivesItsJob() async throws {
+        let rig = Rig(1)
+        let vm = try await rig.startVM()
+        try await rig.send(1, [.started(job(vm))])
+        try await rig.send(0, [.completed(job(vm))])
+        try await settle()
+        #expect(rig.vms.names == [vm])
+        try await rig.advance(30)
+        try await rig.gone()
+    }
+
+    @Test func startsTheNextJobAfterTheSlotIsFree() async throws {
+        let rig = Rig(1)
+        let vm = try await rig.startVM()
+        try await rig.send(2, [.started(job(vm))])
+        try await rig.send(1, [.completed(job(vm))])
+        try await settle()
+        #expect(rig.vms.names == [vm])
+        rig.vms.finishJob(vm)
+        #expect(try await rig.idleVM(after: vm) != vm)
+    }
+
+    @Test func refusesOtherRepositories() async throws {
+        let rig = Rig(1)
+        try await rig.send(0, [.available(job("", "evil"))])
+        #expect(rig.queue.acquired.withLock { $0 }.isEmpty)
+        let vm = try await rig.startVM()
+        try await rig.send(0, [.started(job(vm, "evil"))])
+        try await rig.gone()
+    }
+
+    @Test func failedAcquireReportsAnErrorForRedelivery() async throws {
+        let rig = Rig(1)
+        rig.queue.failures.withLock { $0 = 1 }
+        await #expect(throws: Failure.self) { try await rig.send(0, [.available(job())]) }
+        try await rig.send(0, [.available(job())])
+        #expect(rig.queue.acquired.withLock { $0 } == [7])
+    }
+
+    @Test func enforcesTheJobTimeout() async throws {
+        let rig = Rig(1)
+        let vm = try await rig.startVM()
+        try await rig.send(0, [.started(job(vm))])
+        try await rig.advance(7199)
+        #expect(rig.vms.names == [vm])
+        try await rig.advance(2)
+        try await rig.gone()
+    }
+
+    @Test func idleVMExpiresUnlessGitHubSaysBusy() async throws {
+        let rig = Rig(1)
+        rig.github.state.withLock { $0.busy = true }
+        let vm = try await rig.startVM()
+        try await rig.send(0)
+        try await rig.advance(3601)
+        try await eventually { rig.phases == [.busy] }
+        #expect(rig.vms.names == [vm])
+        rig.vms.finishJob(vm)
+        try await rig.gone()
+
+        rig.github.state.withLock { $0.busy = false }
+        #expect(try await rig.startVM() != vm)
+        try await rig.send(0)
+        try await rig.advance(3601)
+        try await rig.gone()
+        #expect(rig.github.removed == [2])
+    }
+
+    @Test func failedDeleteKeepsTheSlot() async throws {
+        let rig = Rig(1)
+        let vm = try await rig.startVM()
+        rig.vms.set { $0.destroyFailures = 2 }
+        rig.vms.crash(vm)
+        try await eventually { rig.vms.called("destroy") == 1 }
+        try await rig.send(5)
+        try await settle()
+        #expect(rig.vms.names == [vm])
+        #expect(rig.vms.called("clone") == 1)
+
+        try await rig.advance(5)
+        try await eventually { rig.vms.called("destroy") == 2 }
+        try await rig.advance(10)
+        #expect(try await rig.idleVM(after: vm) != vm)
+        #expect(rig.vms.called("destroy") == 3)
+    }
+
+    @Test func backsOffAfterFailedStarts() async throws {
+        let rig = Rig(1)
+        rig.vms.set { $0.failClone = true }
+        try await rig.send(1)
+        try await rig.gone()
+        for _ in 0..<10 { try await rig.send(1) }
+        try await settle()
+        #expect(rig.vms.called("clone") == 1)
+        rig.vms.set { $0.failClone = false }
+        try await rig.advance(5)
+        _ = try await rig.startVM()
+    }
+
+    @Test func backsOffWhenTheRunnerExitsWithoutAJob() async throws {
+        let rig = Rig(1)
+        rig.vms.set { $0.failExecute = true }
+        try await rig.send(1)
+        try await eventually { rig.github.removed == [1] }
+        for _ in 0..<10 { try await rig.send(1) }
+        try await settle()
+        #expect(rig.vms.called("clone") == 1)
+    }
+
+    @Test func lateMessagesOfAShortJobClearTheBackoff() async throws {
+        let rig = Rig(1)
+        let vm = try await rig.startVM()
+        rig.vms.finishJob(vm)
+        try await rig.gone()
+        try await rig.send(1)
+        try await settle()
+        #expect(rig.vms.names.isEmpty)
+        try await rig.send(1, [.started(job(vm))])
+        #expect(try await rig.idleVM() != vm)
+    }
+
+    @Test func destroysAVMThatDoesNotBoot() async throws {
+        let rig = Rig(1)
+        rig.vms.set { $0.neverReady = true }
+        try await rig.send(1)
+        try await eventually { rig.vms.names.count == 1 }
+        try await rig.advance(301)
+        try await rig.gone()
+        #expect(rig.vms.secrets.isEmpty)
+    }
+
+    @Test func shutdownDestroysBootingAndRunningVMs() async throws {
+        let rig = Rig(2)
+        _ = try await rig.startVM()
+        rig.vms.set { $0.neverReady = true }
+        try await rig.send(2)
+        try await eventually { rig.vms.names.count == 2 }
+        try await rig.scaler.shutdown(limit: .seconds(60))
+        #expect(rig.vms.names.isEmpty)
+        try await rig.send(2)
+        try await settle()
+        #expect(rig.vms.called("clone") == 2)
+    }
+
+    @Test func shutdownReportsVMsThatRemain() async throws {
+        let rig = Rig(1)
+        _ = try await rig.startVM()
+        rig.vms.set { $0.destroyFailures = 1000 }
+        let shutdown = Task { try await rig.scaler.shutdown(limit: .seconds(60)) }
+        for _ in 0..<5 { try await rig.advance(20) }
+        #expect(await failure { try await shutdown.value }.contains("still exist"))
+    }
+
+    @Test func publishesEveryPhaseWithoutSecrets() async throws {
+        let rig = Rig(1)
+        rig.vms.set { $0.neverReady = true }
+        try await rig.send(1)
+        #expect(rig.phases == [.booting])
+        try await eventually { rig.vms.called("start") == 1 }
+        rig.vms.set { $0.neverReady = false }
+        rig.vms.crash(try #require(rig.monitor.snapshot.vms.first).name)
+        try await rig.gone()
+        try await rig.advance(5)
+
+        let vm = try await rig.startVM()
+        try await rig.send(1, [.started(job(vm))])
+        let busy = rig.monitor.snapshot
+        #expect(busy.vms.first?.phase == .busy)
+        #expect(busy.vms.first?.job?.url == "https://github.com/org/app/actions/runs/42")
+        let json = String(decoding: try JSONEncoder().encode(busy), as: UTF8.self)
+        #expect(!json.contains("jit-"))
+
+        try await rig.send(0, [.completed(job(vm))])
+        try await rig.send(0, [.completed(job(vm))])
+        #expect(rig.phases == [.stopping])
+        rig.vms.finishJob(vm)
+        try await rig.gone()
+        #expect(rig.monitor.snapshot.recent.map(\.result) == ["succeeded"])
+    }
+
+    @Test func linksOnlyPlainRepositoryNames() async throws {
+        let rig = Rig(1)
+        var odd = job("xr-gone", "../../evil?x=\u{202e}")
+        odd.id = "odd"
+        try await rig.send(0, [.completed(odd)])
+        let finished = try #require(rig.monitor.snapshot.recent.first)
+        #expect(finished.job.url == nil)
+        #expect(!finished.job.repository.contains("\u{202e}"))
+    }
+}

@@ -1,0 +1,303 @@
+import Foundation
+import Synchronization
+
+/// Data for a guest command. Secrets go here and never into arguments, because
+/// arguments are visible in the host and guest process lists.
+enum Input: Sendable {
+    case none
+    case secret(Secret)
+    case text(String)
+    case file(String)
+}
+
+protocol VMs: Sendable {
+    func list() async throws -> [String]
+    func clone(_ source: String, to name: String) async throws
+    func resize(_ name: String, cpus: Int, memoryMB: Int) async throws
+    func rename(_ name: String, to newName: String) async throws
+    func start(_ name: String) throws -> Latch
+    func waitReady(_ name: String) async throws
+    func execute(_ name: String, _ script: String, _ arguments: [String], _ input: Input)
+        async throws -> String
+    func destroy(_ name: String) async throws
+}
+
+final class Tart: VMs {
+    private struct Running {
+        let child: Child
+        let exited: Latch
+    }
+
+    private let binary: String
+    private let environment: [String: String]
+    private let network: Config.Network
+    private let running = Mutex<[String: Running]>([:])
+
+    init(tools: Config.Tools, home: String, network: Config.Network) throws {
+        guard let real = realpath(tools.softnet, nil) else { throw systemError("softnet") }
+        defer { free(real) }
+        let directory = (String(cString: real) as NSString).deletingLastPathComponent
+        var environment = [
+            "PATH": "\(directory):/usr/bin:/bin:/usr/sbin:/sbin",
+            "TART_HOME": home,
+            "TART_NO_AUTO_PRUNE": "1",
+            "LANG": "en_US.UTF-8",
+        ]
+        for key in ["HOME", "USER", "LOGNAME", "TMPDIR"] {
+            environment[key] = ProcessInfo.processInfo.environment[key]
+        }
+        self.environment = environment
+        self.network = network
+        binary = tools.tart
+    }
+
+    @discardableResult
+    private func run(_ arguments: String...) async throws -> String {
+        let child = try Child(binary, arguments, environment: environment)
+        return try await drive(child, arguments[0], .none)
+    }
+
+    func destroyLeftovers(_ prefixes: [String]) async throws {
+        var failure: (any Error)?
+        for name in try await list() where prefixes.contains(where: name.hasPrefix) {
+            Log.warn("removing leftover VM vm=\(name)")
+            do { try await destroy(name) } catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    func killAll() {
+        for process in running.withLock({ $0 }).values { process.child.killGroup() }
+    }
+
+    func list() async throws -> [String] {
+        struct Entry: Decodable {
+            let name: String
+            enum CodingKeys: String, CodingKey { case name = "Name" }
+        }
+        let child = try Child(
+            binary, ["list", "--source", "local", "--format", "json"], environment: environment)
+        let output = try await context("tart list") {
+            try await withLimit(.seconds(60)) { try await collect(child) }
+        }
+        return try context("tart list") {
+            try JSONDecoder().decode([Entry].self, from: output).map(\.name)
+        }
+    }
+
+    func clone(_ source: String, to name: String) async throws {
+        try await run("clone", source, name)
+    }
+
+    func resize(_ name: String, cpus: Int, memoryMB: Int) async throws {
+        try await run("set", name, "--cpu", String(cpus), "--memory", String(memoryMB))
+    }
+
+    func rename(_ name: String, to newName: String) async throws {
+        try await run("rename", name, newName)
+    }
+
+    func start(_ name: String) throws -> Latch {
+        let options = ["--no-graphics", "--no-audio", "--no-clipboard", "--no-usb-accessories"]
+        let arguments =
+            ["run"] + options
+            + softnetArguments(network, host: try hostAddresses()) + [name]
+        let child = try Child(binary, arguments, environment: environment)
+        let exited = Latch()
+        running.withLock { $0[name] = Running(child: child, exited: exited) }
+        Task {
+            defer { exited.fire() }
+            do {
+                _ = try await drive(child, "run", .none)
+                Log.debug("VM process exited vm=\(name)")
+            } catch {
+                Log.debug("VM process exited vm=\(name): \(error)")
+            }
+        }
+        return exited
+    }
+
+    func waitReady(_ name: String) async throws {
+        while true {
+            let child = try Child(
+                binary, ["exec", name, "/usr/bin/true"], environment: environment, output: .null)
+            let ready = try? await withLimit(.seconds(10)) {
+                try await drive(child, "exec", .none)
+            }
+            if ready != nil { return }
+            try await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func execute(_ name: String, _ script: String, _ arguments: [String], _ input: Input)
+        async throws -> String
+    {
+        var argv = ["exec"]
+        var stdin = Child.Stdin.pipe
+        if case .none = input { stdin = .null } else { argv.append("-i") }
+        argv += [name, "/bin/zsh", "-lc", script, "xrunner"] + arguments
+        let child = try Child(binary, argv, environment: environment, stdin: stdin)
+        return try await drive(child, "exec", input)
+    }
+
+    func destroy(_ name: String) async throws {
+        try await context("destroy VM \(name)") {
+            try await withLimit(.seconds(120)) { [self] in
+                let process = running.withLock { $0[name] }
+                let existed = try await list().contains(name)
+                if existed {
+                    do { try await run("stop", "--timeout", "5", name) } catch {
+                        Log.debug("\(error) vm=\(name)")
+                    }
+                }
+                if let process {
+                    do {
+                        try await withLimit(.seconds(5)) { try await process.exited.wait() }
+                    } catch {
+                        process.child.killGroup()
+                        try await process.exited.wait()
+                    }
+                }
+                var failure: any Error = Failure("tart did not delete it")
+                if existed {
+                    do { try await run("delete", name) } catch { failure = error }
+                }
+                if try await list().contains(name) { throw failure }
+                running.withLock { $0[name] = nil }
+            }
+        }
+    }
+}
+
+func onThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        Thread.detachNewThread { continuation.resume(returning: work()) }
+    }
+}
+
+func collect(_ child: Child) async throws -> Data {
+    @Sendable func read(_ file: Int32?) -> [UInt8] {
+        guard let file else { return [] }
+        defer { close(file) }
+        var bytes: [UInt8] = []
+        while case let chunk = readSome(file), !chunk.isEmpty {
+            if bytes.count < 16 << 20 { bytes += chunk }
+        }
+        return bytes
+    }
+    async let output = onThread { read(child.stdout) }
+    async let errors = onThread { read(child.stderr) }
+    let problem = await withTaskCancellationHandler {
+        await child.wait()
+    } onCancel: {
+        child.killGroup()
+    }
+    let (out, err) = await (output, errors)
+    try Task.checkCancellation()
+    if let problem {
+        throw Failure("\(problem): \(printable(String(decoding: err.suffix(1024), as: UTF8.self)))")
+    }
+    return Data(out)
+}
+
+private func drive(_ child: Child, _ operation: String, _ input: Input) async throws -> String {
+    let output = OutputPump(operation, child.stdout)
+    let errors = OutputPump(operation, child.stderr)
+    if let stdin = child.stdin {
+        Thread.detachNewThread {
+            if !feed(stdin, input) { Log.debug("command closed its input early op=\(operation)") }
+            close(stdin)
+        }
+    }
+    let problem = await withTaskCancellationHandler {
+        await child.wait()
+    } onCancel: {
+        child.killGroup()
+    }
+    // A grandchild can keep the pipes open after the command exits.
+    try? await withLimit(.seconds(5)) {
+        try await output.done.wait()
+        try await errors.done.wait()
+    }
+    try Task.checkCancellation()
+    guard let problem else { return output.tail }
+    let detail = errors.tail
+    throw Failure("tart \(operation): \(problem)" + (detail.isEmpty ? "" : ": \(detail)"))
+}
+
+private func feed(_ stdin: Int32, _ input: Input) -> Bool {
+    switch input {
+    case .none: return true
+    case .secret(let secret): return writeAll(stdin, Array(secret.reveal().utf8))
+    case .text(let text): return writeAll(stdin, Array(text.utf8))
+    case .file(let path):
+        let file = open(path, O_RDONLY | O_CLOEXEC)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        while case let chunk = readSome(file, 1 << 20), !chunk.isEmpty {
+            if !writeAll(stdin, chunk) { return false }
+        }
+        return true
+    }
+}
+
+private final class OutputPump: Sendable {
+    let done = Latch()
+    private let log: Mutex<OutputLog>
+
+    init(_ operation: String, _ file: Int32?) {
+        log = Mutex(OutputLog(operation))
+        guard let file else {
+            done.fire()
+            return
+        }
+        Thread.detachNewThread { [self] in
+            while case let chunk = readSome(file), !chunk.isEmpty {
+                log.withLock { $0.push(chunk) }
+            }
+            close(file)
+            log.withLock { $0.endLine() }
+            done.fire()
+        }
+    }
+
+    var tail: String {
+        log.withLock { printable(String(decoding: $0.tail, as: UTF8.self)) }
+    }
+}
+
+struct OutputLog {
+    static let maxLine = 512
+    static let maxTail = 1024
+    static let maxLogged = 256 << 10
+
+    private let operation: String
+    private(set) var line: [UInt8] = []
+    private(set) var tail: [UInt8] = []
+    private(set) var logged = 0
+
+    init(_ operation: String) {
+        self.operation = operation
+    }
+
+    mutating func push(_ bytes: [UInt8]) {
+        for byte in bytes {
+            if byte == 0x0A || byte == 0x0D {
+                endLine()
+            } else if line.count < Self.maxLine {
+                line.append(byte)
+            }
+        }
+        tail = (tail + bytes.suffix(Self.maxTail)).suffix(Self.maxTail)
+    }
+
+    mutating func endLine() {
+        let text = printable(String(decoding: line, as: UTF8.self))
+        line = []
+        if text.isEmpty || logged >= Self.maxLogged { return }
+        logged += text.utf8.count
+        let limited = logged >= Self.maxLogged
+        Log.info(
+            "tart \(operation): \(limited ? "output limit reached, the rest is dropped" : text)")
+    }
+}
