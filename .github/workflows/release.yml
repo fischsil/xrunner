@@ -42,6 +42,11 @@ jobs:
           security import "$certificate" -f pkcs12 -t agg -P "$APPLE_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign -k "$keychain"
           rm "$certificate"
+          # A new VM does not have the intermediate certificate that codesign needs.
+          intermediate="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          curl -fsS --retry 3 -o "$intermediate" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  $intermediate" | shasum -a 256 -c -
+          security import "$intermediate" -k "$keychain"
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
