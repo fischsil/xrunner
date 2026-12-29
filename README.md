@@ -5,7 +5,11 @@
 xrunner is a native Mac app and a command line tool for Apple silicon. It waits for the jobs of your
 repositories, starts a macOS VM for each job, and destroys the VM when the job ends.
 
-<img src="assets/overview.png" alt="The overview with a running job, its log and the job history" width="640">
+[<img src="assets/download.svg" alt="Download for macOS" height="44">](https://github.com/fischsil/xrunner/releases/latest)
+
+Get the `.dmg` file from the latest release. You need macOS 26 or later, and [Tart and Softnet](#install).
+
+<img src="assets/overview.png" alt="The xrunner app with a running job, its log and the job history" width="720">
 
 ## Features
 
@@ -55,7 +59,9 @@ jobs:
 - A job can use the DNS resolver of the host, thus it can resolve internal names.
 - `allowed_repositories` is a second check only. A refused job can run for a short time before
   xrunner destroys its VM. The runner group is the primary control.
-- Do not give public repositories access to the runner group.
+- Do not give public repositories access to the runner group. Everybody can open a pull request there that
+  runs their code on your Mac, in a VM. If you must do it, require approval for the workflows of all
+  external contributors in the GitHub Actions settings.
 - Softnet drops a TCP connection that is idle for 5 minutes. It also blocks IPv6.
 - The VM boundary is Apple's Virtualization framework. Install macOS updates.
 
@@ -181,6 +187,9 @@ build. The files share their data on disk (APFS clones), so Finder and `du` show
 GitHub refuses old runners after some time. Update `runner.version` and `runner.sha256` regularly.
 
 ## Develop
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Report a security problem in private, see
+[SECURITY.md](SECURITY.md).
 
 ```bash
 swift format lint --strict --recursive Sources Tests Package.swift

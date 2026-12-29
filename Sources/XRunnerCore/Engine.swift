@@ -149,12 +149,14 @@ public struct Engine: Sendable {
                     })
                 else { return }
                 monitor.setConnection(source, .connected)
-                defer {
-                    do { try await withLimit(.seconds(10)) { try await session.close() } } catch {
-                        Log.warn("cannot close the message session: \(error)")
-                    }
+                var problem: (any Error)?
+                do {
+                    _ = try await untilStopped { try await listen(session, source, scaler) }
+                } catch { problem = error }
+                do { try await withLimit(.seconds(10)) { try await session.close() } } catch {
+                    Log.warn("cannot close the message session: \(error)")
                 }
-                _ = try await untilStopped { try await listen(session, source, scaler) }
+                if let problem { throw problem }
             } catch {
                 failures = time.now() - begin > .seconds(300) ? 0 : failures + 1
                 let wait = backoff(failures)
