@@ -1,5 +1,10 @@
 # xrunner
 
+[![Test](https://github.com/fischsil/xrunner/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/fischsil/xrunner/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/fischsil/xrunner)](https://github.com/fischsil/xrunner/releases/latest)
+[![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 **Self-hosted GitHub Actions runners for macOS. Each job gets a new, isolated VM.**
 
 xrunner is a native Mac app and a command line tool for Apple silicon. It waits for the jobs of your
