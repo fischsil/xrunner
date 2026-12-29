@@ -5,7 +5,7 @@ before you do the work. Small fixes can go directly into a pull request.
 
 ## Set up
 
-You need an Apple silicon Mac with macOS 26 or later and a current Xcode. The tests do not need Tart, Softnet or a GitHub
+You need an Apple silicon Mac with macOS 26 or later and Xcode 26.6 or later. The tests do not need Tart, Softnet or a GitHub
 token, because they use fakes.
 
 ```bash
@@ -61,4 +61,4 @@ By contributing, you agree that your work has the [MIT license](LICENSE). Please
 
 1. Change `version` in `Sources/XRunnerCore/GitHub.swift` and merge it.
 2. Push a tag with the same version, for example `v0.1.1`. The `release` workflow signs and notarizes the app
-   and publishes the DMG. It runs on `mac-vm`, so xrunner must run.
+   and publishes the DMG.
