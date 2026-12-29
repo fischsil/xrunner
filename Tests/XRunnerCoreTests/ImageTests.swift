@@ -27,6 +27,23 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         #expect(vms.names == [second])
     }
 
+    @Test func keepsOnlyTheFilesOfTheCurrentImage() async throws {
+        let (directory, spec) = try setup()
+        let vms = FakeVMs()
+        for _ in 0..<2 {
+            try await vms.clone("base", to: "image-old")
+            for name in ["old.tar.gz", "new.tar.gz.partial", "share"] {
+                try directory.write(name, "x")
+            }
+            _ = try await ensureImage(vms, spec, cache: directory.path)
+            #expect(
+                try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                    == ["\(runnerHash).tar.gz"])
+        }
+        #expect(vms.names.count == 1 && vms.called("destroy image-old") == 2)
+        #expect(vms.called("removeDownloads except \(spec.base)") == 2)
+    }
+
     @Test func copiesTheRunnerInSmallParts() async throws {
         var (directory, spec) = try setup()
         let archive = [UInt8](repeating: 7, count: 20 << 20)

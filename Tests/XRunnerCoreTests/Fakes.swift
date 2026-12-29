@@ -67,6 +67,10 @@ final class FakeVMs: VMs {
         }
     }
 
+    func removeDownloads(except base: String) async throws {
+        set { $0.calls.append("removeDownloads except \(base)") }
+    }
+
     func resize(_ name: String, cpus: Int, memoryMB: Int) async throws {
         set { $0.calls.append("resize \(name) \(cpus) \(memoryMB)") }
     }

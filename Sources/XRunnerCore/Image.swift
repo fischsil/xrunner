@@ -5,6 +5,9 @@ import Synchronization
 private let imagePrefix = "image-"
 let bakePrefix = "bake-"
 private let maxArchive = 1 << 30
+private let shareName = "share"
+private let archiveSuffix = ".tar.gz"
+private let partialSuffix = ".partial"
 
 // `tart exec` loses its connection when one command gets too much input (32 MB work, 87 MB fail).
 private let maxInput = 8 << 20
@@ -127,14 +130,23 @@ func ensureImage(_ vms: some VMs, _ spec: ImageSpec, cache: String, http: HTTP =
     let id = try spec.id()
     let name = imagePrefix + id
     let existing = try await vms.list()
-    if existing.contains(name) { return name }
+    if !existing.contains(name) {
+        try await build(vms, spec, id, to: name, cache: cache, http: http)
+    }
+    let old = existing.filter { $0.hasPrefix(imagePrefix) && $0 != name }
+    await removeUnused(vms, old, spec, cache: cache)
+    return name
+}
 
+private func build(
+    _ vms: some VMs, _ spec: ImageSpec, _ id: String, to name: String, cache: String, http: HTTP
+) async throws {
     Log.info(
         "baking image, a new base image takes a long download image=\(name) base=\(spec.base)")
     let archive = try await fetchRunner(
         spec.runnerURL, sha256: spec.runnerSHA256, cache: cache, http: http)
     let draft = bakePrefix + id
-    let share = "\(cache)/share"
+    let share = "\(cache)/\(shareName)"
     try? FileManager.default.removeItem(atPath: share)
     defer { try? FileManager.default.removeItem(atPath: share) }
     do {
@@ -148,11 +160,23 @@ func ensureImage(_ vms: some VMs, _ spec: ImageSpec, cache: String, http: HTTP =
     // The final name appears only after a complete bake, so a crash cannot
     // leave a partial image that looks valid.
     try await vms.rename(draft, to: name)
-    for old in existing where old.hasPrefix(imagePrefix) {
-        Log.info("removing old image image=\(old)")
-        do { try await vms.destroy(old) } catch { Log.warn("\(error)") }
+}
+
+private func removeUnused(
+    _ vms: some VMs, _ images: [String], _ spec: ImageSpec, cache: String
+) async {
+    for image in images {
+        Log.info("removing old image image=\(image)")
+        do { try await vms.destroy(image) } catch { Log.warn("\(error)") }
     }
-    return name
+    do { try await vms.removeDownloads(except: spec.base) } catch { Log.warn("\(error)") }
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: cache)) ?? []
+    let suffixes = [archiveSuffix, archiveSuffix + partialSuffix]
+    for file in files where file != spec.runnerSHA256 + archiveSuffix {
+        if file == shareName || suffixes.contains(where: file.hasSuffix) {
+            try? FileManager.default.removeItem(atPath: "\(cache)/\(file)")
+        }
+    }
 }
 
 private func pack(_ xcode: ImageSpec.Xcode, into share: String) async throws {
@@ -212,7 +236,7 @@ private func copy(_ archive: String, to vm: String, _ vms: some VMs) async throw
 }
 
 func fetchRunner(_ url: String, sha256: String, cache: String, http: HTTP) async throws -> String {
-    let path = "\(cache)/\(sha256).tar.gz"
+    let path = "\(cache)/\(sha256)\(archiveSuffix)"
     if !FileManager.default.fileExists(atPath: path) {
         try await context("download \(url)") {
             try await download(url, sha256: sha256, to: path, http: http)
@@ -236,7 +260,7 @@ private func download(_ url: String, sha256: String, to path: String, http: HTTP
         var hash = SHA256()
         var size = 0
     }
-    let partial = path + ".partial"
+    let partial = path + partialSuffix
     let file = try SecureFile.createPrivate(partial)
     defer { close(file) }
     let progress = Shared(Mutex(Progress()))

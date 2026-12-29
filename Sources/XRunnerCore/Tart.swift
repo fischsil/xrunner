@@ -24,6 +24,7 @@ protocol VMs: Sendable {
     func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
         async throws
     func destroy(_ name: String) async throws
+    func removeDownloads(except base: String) async throws
 }
 
 extension VMs {
@@ -86,12 +87,14 @@ final class Tart: VMs {
         for process in running.withLock({ $0 }).values { process.child.killGroup() }
     }
 
-    func list() async throws -> [String] {
+    func list() async throws -> [String] { try await list("local") }
+
+    private func list(_ source: String) async throws -> [String] {
         struct Entry: Decodable {
             let name: String
             enum CodingKeys: String, CodingKey { case name = "Name" }
         }
-        let child = try spawn(["list", "--source", "local", "--format", "json"])
+        let child = try spawn(["list", "--source", source, "--format", "json"])
         return try await context("tart list") {
             let output = try await withLimit(.seconds(60)) { try await collect(child) }
             return try JSONDecoder().decode([Entry].self, from: output).map(\.name)
@@ -108,6 +111,13 @@ final class Tart: VMs {
                     $0.read(line)
                     return $0.current
                 })
+        }
+    }
+
+    func removeDownloads(except base: String) async throws {
+        for name in try await list("oci") where name != base {
+            Log.info("removing unused base image image=\(name)")
+            try await run("delete", name)
         }
     }
 

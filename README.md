@@ -175,11 +175,8 @@ xrunner run
 SIGINT and SIGTERM stop all jobs and destroy all VMs. If xrunner crashes, the next start removes the
 VMs that remain. All state is in `~/Library/Application Support/xrunner`, separate from `~/.tart`.
 
-An old base image stays in the cache after you change `vm.base_image`. To remove cached images:
-
-```bash
-TART_HOME="$HOME/Library/Application Support/xrunner/tart" tart prune --space-budget 0
-```
+xrunner keeps one VM image, its base image and one runner archive, and removes the old ones after each
+build. The files share their data on disk (APFS clones), so Finder and `du` show much more than the real use.
 
 GitHub refuses old runners after some time. Update `runner.version` and `runner.sha256` regularly.
 

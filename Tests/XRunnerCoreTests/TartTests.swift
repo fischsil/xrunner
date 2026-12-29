@@ -9,14 +9,14 @@ let fakeTart = #"""
     env > "$TART_HOME/env"
     case "$1" in
     --version) echo 2.43.0;;
-    list) printf '['; sep=; for f in "$TART_HOME"/vm/*; do [ -e "$f" ] && printf '%s{"Name":"%s"}' "$sep" "${f##*/}" && sep=,; done; echo ']';;
+    list) dir=vm; [ "$3" = oci ] && dir=oci; printf '['; sep=; for f in "$TART_HOME/$dir"/*; do [ -e "$f" ] && printf '%s{"Name":"%s"}' "$sep" "${f##*/}" && sep=,; done; echo ']';;
     clone) case "$2" in ghcr.io/*) printf 'pulling disk (25.3 GB compressed)...\n0%%\n42%%\n';; esac
       while [ -e "$TART_HOME/slow" ]; do sleep 0.05; done
       mkdir -p "$TART_HOME/vm"; touch "$TART_HOME/vm/$3";;
     rename) mv "$TART_HOME/vm/$2" "$TART_HOME/vm/$3";;
     run) echo $$ > "$TART_HOME/pid"; trap '' INT; while :; do sleep 0.1; done;;
     stop) [ -e "$TART_HOME/ignore-stop" ] || kill -9 "$(cat "$TART_HOME/pid")";;
-    delete) [ -e "$TART_HOME/no-delete" ] && { echo busy >&2; exit 1; }; rm "$TART_HOME/vm/$2";;
+    delete) [ -e "$TART_HOME/no-delete" ] && { echo busy >&2; exit 1; }; rm "$TART_HOME"/*/"$2";;
     exec) [ "$2" = -i ] && cat > "$TART_HOME/stdin"
       [ -e "$TART_HOME/hang" ] && { echo $$ > "$TART_HOME/hung"; sleep 1000; }
       case "$*" in *shutdown*) kill -9 "$(cat "$TART_HOME/pid")";; esac
@@ -71,6 +71,16 @@ func failure(_ body: () async throws -> some Any) async -> String {
 }
 
 @Suite struct TartTests {
+    @Test func removesOnlyUnusedDownloads() async throws {
+        let rig = try TartRig()
+        for folder in ["vm", "oci"] { try SecureFile.privateDirectory(rig.directory.file(folder)) }
+        for name in ["vm/image-1", "oci/old", "oci/base"] { try rig.directory.write(name, "") }
+        try await rig.tart.removeDownloads(except: "base")
+        let left = try FileManager.default.contentsOfDirectory(atPath: rig.directory.file("oci"))
+        #expect(left == ["base"])
+        #expect(try await rig.tart.list() == ["image-1"])
+    }
+
     @Test func runsIsolatedAndDestroys() async throws {
         let rig = try TartRig()
         try await rig.tart.clone("base", to: "xr-1")
