@@ -72,7 +72,7 @@ sudo chown root:wheel "$softnet" && sudo chmod 4755 "$softnet"
 Do the `sudo` step again after each Softnet update.
 
 Then download the `.dmg` file from the [latest release](https://github.com/fischsil/xrunner/releases/latest),
-open it and move XRunner to Applications. You can also build the app, for this Mac only. This needs Xcode 26 or later:
+open it and move XRunner to Applications. You can also build the app, for this Mac only. This needs Xcode 27 or later:
 
 ```bash
 scripts/build-app.sh                   # makes build/XRunner.app
