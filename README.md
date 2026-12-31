@@ -14,15 +14,17 @@ repositories, starts a macOS or Linux VM for each job, and destroys the VM when 
 
 Get the `.dmg` file from the latest release. You need macOS 26 or later, and [Tart and Softnet](#install).
 
-<img src="assets/overview.png" alt="The xrunner app with a running job, its log and the job history" width="720">
+<img src="assets/overview.png" alt="The xrunner app with macOS and Linux jobs, a live log and the job history" width="720">
 
 ## Features
 
 - **Clean:** one VM for one job. Nothing stays for the next job.
 - **Isolated:** a job cannot reach your Mac or your private network. See [Security design](#security-design).
+- **macOS and Linux:** run both on one Mac, or only one of them. The Linux VMs have Docker. See [Linux](#linux).
+- **Xcode:** copy the Xcode of your Mac into the macOS VMs with one switch.
+- **Your own images:** use a public or private [Tart](https://tart.run) image. See [Custom image](#custom-image).
 - **Several repositories:** use one organization, or list the repositories of a personal account.
-- **Xcode:** copy the Xcode of your Mac into the VMs with one switch.
-- **Linux:** also run Linux jobs with Docker, on the same Mac. See [Linux](#linux).
+- **Safe secrets:** the app keeps your tokens in the login keychain. See [Keychain](#keychain).
 - **Visible:** see live job logs and the history of all jobs in the app.
 - **Small:** written in Swift, with no third-party packages.
 
@@ -30,8 +32,9 @@ Get the `.dmg` file from the latest release. You need macOS 26 or later, and [Ta
 
 1. [Install](#install) Tart, Softnet and the app.
 2. Open the app, and enter your repository and a GitHub token in **Settings**. See [Configure](#configure).
-3. Select **Start**. The first start downloads the macOS image, which is large.
-4. Use the label in a workflow:
+3. Select the systems in **Settings › macOS** and **Settings › Linux**. Only macOS is on at first.
+4. Select **Start**. The first start downloads the images: about 25 GB for macOS and 3 GB for Linux.
+5. Use the labels in a workflow:
 
 ```yaml
 jobs:
@@ -40,6 +43,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: swift test
+  container:
+    runs-on: linux-vm
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build .
 ```
 
 ## Security design
@@ -51,6 +59,7 @@ jobs:
 | A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
 | The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
 | The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The app keeps the key or token in your login keychain. A file must have mode 0600. |
+| The token of a private registry leaks | Only the image download gets it, never a VM. It is in the login keychain, or in a file with mode 0600. |
 | An image or a download changes | The base images and the runner archives are pinned by SHA-256. The Docker packages for Linux are not pinned, they come signed from Ubuntu. |
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
 | A guest floods the host log | Output is cleaned and limited, also the job logs. |
@@ -95,11 +104,13 @@ The command line tool is in the app: `/Applications/XRunner.app/Contents/Helpers
 
 ## Configure
 
+The names in `code`, for example `vm.max`, are the settings in the config file. You can change almost all of them in the app.
+
 1. Create a GitHub credential:
    - **GitHub App** (best for an organization or a server): create it, install it and download its key.
    - **Fine-grained personal access token** (simpler): create it at
      <https://github.com/settings/personal-access-tokens/new> for only the necessary repositories.
-     Give it an expiry date. You can replace the token file while xrunner runs.
+     Give it an expiry date. You can replace the token while xrunner runs.
 
    For an organization URL, give it only the organization permission *Self-hosted runners: read and
    write*. A repository URL needs the repository permission *Administration: read and write*, which is
@@ -129,8 +140,8 @@ install -m 600 ~/Downloads/your-app.private-key.pem "$dir/app.pem"
 
 Replace all placeholders in `config.json`. Keep the settings of one credential only.
 
-Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
-as the guest user, when it builds the image.
+Use `vm.bake_scripts` and `linux.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in
+name order, as the guest user, when it builds the image.
 
 ### Keychain
 
@@ -168,16 +179,10 @@ into the image. xrunner also accepts the Xcode license in the VM. It builds the 
 ### Linux
 
 Turn on **Run Linux jobs** in **Settings › Linux** to run Linux jobs too. In the config file, add a `linux`
-section. An empty section is enough: `"linux": {}`.
+section. An empty section is enough: `"linux": {}`. Then use the label `linux-vm` in `runs-on`.
 
 To run only Linux jobs, turn off **Run macOS jobs** in **Settings › macOS** (`"enabled": false` in `vm`). The next
 start then deletes the macOS image, which is large to download again.
-
-```yaml
-jobs:
-  test:
-    runs-on: linux-vm
-```
 
 | Setting | Default | |
 |:---|:---|:---|
@@ -188,6 +193,7 @@ jobs:
 | `base_image`, `runner_sha256` | Ubuntu 24.04 | If you change `runner.version`, also change `runner_sha256`. |
 
 - The VMs are arm64. The image has Docker with Buildx and Compose, so service containers and job containers work.
+- The VMs have no desktop. Run browser tests headless, or install tools with a bake script.
 - Containers for `linux/amd64` run in an emulator, which is much slower.
 - `vm.show_window`, the timeouts of `vm` and the `network` rules also apply to Linux.
 - The image build installs packages from Ubuntu. With `network.block_internet`, `network.allow` must include
@@ -209,7 +215,7 @@ jobs:
 
 ## Use
 
-In the app, select **Check** and then **Start**. The first start builds the VM image, and the download is
+In the app, select **Check** and then **Start**. The first start builds the VM images, and the download is
 large. You can close the window. The app stays in the menu bar and continues to run jobs. If you quit
 the app, it destroys the VMs first.
 
@@ -224,16 +230,17 @@ Select a job in **Overview** to see its output while it runs. The text comes in 
 only when it ends. GitHub secrets are masked, but the logs can contain other private data. The newest 20
 stay in `~/Library/Application Support/xrunner/logs` with mode 0600.
 
-To see the desktop of a VM, turn on **Show the VM window** in **Settings › Advanced** (`vm.show_window`). It needs a
+To see the screen of a VM, turn on **Show the VM window** in **Settings › Advanced** (`vm.show_window`). It needs a
 logged-in desktop session. You can click and type in the VM. If you close the window, the job fails.
 
 On the command line:
 
 ```bash
 xrunner check    # config, host tools and GitHub login
-xrunner bake     # build the VM image, the first download is large
+xrunner bake     # build the VM images, the first download is large
 xrunner verify   # test in a real VM that the host is not reachable
 xrunner run
+xrunner unregister   # delete the scale sets from GitHub
 ```
 
 SIGINT and SIGTERM stop all jobs and destroy all VMs. If xrunner crashes, the next start removes the
@@ -257,6 +264,7 @@ XRUNNER_DOWNLOAD=1 swift test --filter downloadsThePinnedRunners   # downloads t
 
 `XRunnerCore` has all the logic. `xrunner` is the command line tool and also the engine of the app.
 `XRunnerApp` starts `xrunner run --events`, and reads its status as JSON lines from stdout.
+It saves the settings with `xrunner save`, because only the engine uses the keychain.
 
 ## Credits
 
