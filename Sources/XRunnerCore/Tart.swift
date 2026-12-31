@@ -114,7 +114,7 @@ final class Tart: VMs {
     }
 
     func clone(_ source: String, to name: String) async throws {
-        let login = try await onThread { [login] in Result { try login(source) } }.get()
+        let login = try await onThread { [login] in try login(source) }
         let extra = login.map {
             [
                 "TART_REGISTRY_HOSTNAME": $0.host, "TART_REGISTRY_USERNAME": $0.username,
@@ -237,6 +237,10 @@ func onThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     await withCheckedContinuation { continuation in
         Thread.detachNewThread { continuation.resume(returning: work()) }
     }
+}
+
+func onThread<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try await onThread { Result { try work() } }.get()
 }
 
 private func readAll(_ file: Int32?) -> [UInt8] {

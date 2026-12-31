@@ -35,7 +35,7 @@ final class MemoryStore: SecretStore {
         try await SaveRequest(config, secrets).save(to: path, store: store) { image, login in
             image.contains("@")
                 ? image
-                : "\(image)-\(login?.token.reveal() ?? "none")@sha256:"
+                : "\(image)-\(try login()?.token.reveal() ?? "none")@sha256:"
                     + String(repeating: "a", count: 64)
         }
     }
@@ -108,19 +108,28 @@ final class MemoryStore: SecretStore {
         config.registries = ["ghcr.io": .init(), "old.example.com": .init()]
         var new = SaveRequest.Secrets()
         new.token = "github_pat_a"
-        #expect(await failure { try await save(config, new) }.contains("ghcr.io.username"))
+        #expect(
+            await failure { try await save(config, new) }.contains(
+                "vm.base_image: enter the user name"))
         config.registries["ghcr.io"]?.username = "me"
         #expect(
-            await failure { try await save(config, new) }.contains("registry ghcr.io: is missing"))
+            await failure { try await save(config, new) }.contains("vm.base_image: enter the token")
+        )
         #expect(store.all.isEmpty)
         new.registryTokens = ["ghcr.io": "ghp_x\n"]
         try await save(config, new)
         var saved = try Config.load(path)
         #expect(saved.vm.baseImage.hasPrefix("ghcr.io/me/vm-ghp_x@"))
         #expect(saved.registries.keys.sorted() == ["ghcr.io"])
-        let login = try #require(try saved.registryLogin(for: saved.vm.baseImage, store))
+        let login = try #require(try saved.registryLogin(for: saved.vm.baseImage, store.read))
         #expect(login.username == "me" && login.token.reveal() == "ghp_x")
-        #expect(try saved.registryLogin(for: "image-1", store) == nil)
+        #expect(try saved.registryLogin(for: "image-1", store.read) == nil)
+
+        saved.vm.enabled = false
+        saved.linux = Config.Linux()
+        saved.linux?.baseImage = "example.com/linux@sha256:" + String(repeating: "b", count: 64)
+        try await save(saved)
+        #expect(try Config.load(path).registries.keys.sorted() == ["ghcr.io"])
 
         saved.registries = [:]
         try await save(saved)

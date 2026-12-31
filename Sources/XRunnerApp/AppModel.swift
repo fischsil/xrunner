@@ -52,7 +52,6 @@ final class AppModel {
         loadConfig()
     }
 
-    var directory: String { (configPath as NSString).deletingLastPathComponent }
     var jobs: [Snapshot.Job] { snapshot.vms.filter { $0.phase == .busy }.compactMap(\.job) }
     var isBusy: Bool { snapshot.vms.contains { $0.phase == .busy } }
 
@@ -98,9 +97,7 @@ final class AppModel {
     }
 
     private func send(_ request: Data) async throws {
-        let child = try Child(
-            enginePath, ["--config", configPath, Action.save.rawValue],
-            environment: hostEnvironment(), stdin: .pipe)
+        let child = try spawn(.save)
         if let stdin = child.stdin {
             Task.detached {
                 _ = writeAll(stdin, Array(request))
@@ -111,11 +108,7 @@ final class AppModel {
         var problem: String?
         if let stderr = child.stderr {
             for await line in lines(of: stderr) {
-                if line.hasPrefix(Log.errorPrefix) {
-                    problem = String(line.dropFirst(Log.errorPrefix.count))
-                } else {
-                    problem = problem.map { "\($0)\n\(line)" }
-                }
+                collectError(line, into: &problem)
             }
         }
         if let exit = await child.wait() {
@@ -153,15 +146,18 @@ final class AppModel {
 
     func clearLog() { log = [] }
 
+    private func spawn(_ action: Action, _ options: [String] = []) throws -> Child {
+        try Child(
+            enginePath, ["--config", configPath, action.rawValue] + options,
+            environment: hostEnvironment(), stdin: .pipe)
+    }
+
     private func launch(_ action: Action, _ options: [String] = [], as next: Activity) {
         lastError = nil
         problem = nil
         checkResult = nil
         do {
-            let child = try Child(
-                enginePath, ["--config", configPath, action.rawValue] + options,
-                environment: hostEnvironment(),
-                stdin: .pipe)
+            let child = try spawn(action, options)
             self.child = child
             activity = next
             token = ProcessInfo.processInfo.beginActivity(
@@ -219,13 +215,17 @@ final class AppModel {
     }
 
     private func append(_ line: String) {
-        if line.hasPrefix(Log.errorPrefix) {
-            lastError = String(line.dropFirst(Log.errorPrefix.count))
-        } else if let start = lastError {
-            lastError = "\(start)\n\(line)"
-        }
+        collectError(line, into: &lastError)
         lastLogID += 1
         log.append(LogLine(id: lastLogID, text: line))
         if log.count > Self.maxLogLines { log.removeFirst(log.count - Self.maxLogLines) }
+    }
+}
+
+private func collectError(_ line: String, into error: inout String?) {
+    if line.hasPrefix(Log.errorPrefix) {
+        error = String(line.dropFirst(Log.errorPrefix.count))
+    } else {
+        error = error.map { "\($0)\n\(line)" }
     }
 }

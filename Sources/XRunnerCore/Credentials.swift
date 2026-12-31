@@ -1,27 +1,24 @@
 import Foundation
 import Security
+import Synchronization
 
 enum Credentials: Sendable {
     case app(clientID: String, installationID: Int, key: RSAKey)
-    case token(SecretSource, any SecretStore)
+    case token(SharedToken)
 
     static func load(_ auth: Config.Auth, _ store: any SecretStore) throws -> Self {
         switch auth {
         case .app(let clientID, let installationID, let source):
             let pem = try context("GitHub App private key") {
-                try source.read(store, limit: 64 << 10)
+                try source.read(limit: 64 << 10, store.read)
             }
             return .app(
                 clientID: clientID, installationID: installationID, key: try RSAKey(pem: pem))
         case .token(let source):
-            _ = try readToken(source, store)
-            return .token(source, store)
+            let token = SharedToken(source, store)
+            _ = try token.read()
+            return .token(token)
         }
-    }
-
-    // The token is read again for each login, so a new token works without a restart.
-    static func readToken(_ source: SecretSource, _ store: any SecretStore) throws -> Secret {
-        try context("GitHub token") { try parseToken(try source.read(store)) }
     }
 
     static func parseToken(_ text: String) throws -> Secret {
@@ -31,6 +28,36 @@ enum Credentials: Sendable {
                 && token.utf8.allSatisfy { isAlphanumeric($0) || $0 == 0x5F },
             "a fine-grained GitHub token (github_pat_...) is required")
         return Secret(token)
+    }
+}
+
+/// The logins of all repositories can start together. They share one read, because macOS can show
+/// a dialog for each access to the keychain. A new token still works without a restart.
+final class SharedToken: Sendable {
+    private static let lifetime = Duration.seconds(30)
+
+    private let source: SecretSource
+    private let store: any SecretStore
+    private let time: any TimeSource
+    private let last = Mutex<(token: Secret, until: Duration)?>(nil)
+
+    init(
+        _ source: SecretSource, _ store: any SecretStore, time: any TimeSource = SystemTime()
+    ) {
+        self.source = source
+        self.store = store
+        self.time = time
+    }
+
+    func read() throws -> Secret {
+        try last.withLock { last in
+            if let last, time.now() < last.until { return last.token }
+            let token = try context("GitHub token") {
+                try Credentials.parseToken(try source.read(store.read))
+            }
+            last = (token, time.now() + Self.lifetime)
+            return token
+        }
     }
 }
 

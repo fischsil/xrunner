@@ -13,7 +13,7 @@ private let tartManifest = #"{"layers":[{"mediaType":"application/vnd.cirruslabs
 
     private func pin(_ text: String, _ login: RegistryLogin? = nil) async throws -> String {
         try await pinnedImage(
-            text, login: login, registry: server.url, http: HTTP(httpsOnly: false))
+            text, login: { login }, registry: server.url, http: HTTP(httpsOnly: false))
     }
 
     @Test func replacesTheTagWithTheDigest() async throws {

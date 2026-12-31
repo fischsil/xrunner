@@ -22,10 +22,12 @@ extension Config {
         return next
     }
 
-    func registryLogin(for image: String, _ store: any SecretStore) throws -> RegistryLogin? {
+    func registryLogin(for image: String, _ keychain: (String) throws -> String) throws
+        -> RegistryLogin?
+    {
         guard let host = imageHost(image), let registry = registries[host] else { return nil }
         let source = SecretSource(registry.tokenFile, Self.registryName(host))
-        let text = try source.read(store).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = try source.read(keychain).trimmingCharacters(in: .whitespacesAndNewlines)
         return RegistryLogin(host: host, username: registry.username, token: Secret(text))
     }
 }
@@ -48,7 +50,8 @@ public func imageHost(_ image: String) -> String? {
 }
 
 func pinnedImage(
-    _ text: String, login: RegistryLogin? = nil, registry: String? = nil, http: HTTP = HTTP()
+    _ text: String, login: () throws -> RegistryLogin? = { nil }, registry: String? = nil,
+    http: HTTP = HTTP()
 ) async throws -> String {
     let text = text.trimmingCharacters(in: .whitespaces)
     if text.contains("@") { return text }
@@ -61,6 +64,7 @@ func pinnedImage(
     var request = URLRequest(url: try URL(string: address).orThrow("invalid image name"))
     request.setValue(manifestTypes, forHTTPHeaderField: "Accept")
     var reply = try await http.send(request, timeout: registryTimeout)
+    let login = reply.status == 401 ? try login() : nil
     if reply.status == 401, let challenge = reply.challenge,
         let header = try await answer(to: challenge, login, http)
     {

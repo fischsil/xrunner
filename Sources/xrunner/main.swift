@@ -87,7 +87,6 @@ do {
         exit(0)
     }
     let config = try Config.load(path)
-    if action == .run { removeUnusedSecrets(config, path) }
     if config.debug { Log.enableDebug() }
     try await Engine(config, path: path, monitor: monitor, stop: stop).execute(action) {
         watchSignals(stop)

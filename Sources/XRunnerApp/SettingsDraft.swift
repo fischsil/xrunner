@@ -122,7 +122,7 @@ enum SettingsPane: String, CaseIterable {
         ]
         if advanced.contains(where: problem.hasPrefix) {
             self = .advanced
-        } else if problem.hasPrefix("vm.") || problem.hasPrefix("regist")
+        } else if problem.hasPrefix("vm.")
             || problem.hasPrefix("runner.")
         {
             self = .mac

@@ -28,35 +28,53 @@ public struct SaveRequest: Codable, Sendable {
     /// Writes nothing if one of the values is not valid.
     func save(
         to path: String, store: any SecretStore,
-        pin: (String, RegistryLogin?) async throws -> String
+        pin: (String, () throws -> RegistryLogin?) async throws -> String
     ) async throws {
-        let (next, new) = try collect(ManagedFiles(path))
+        let (next, new) = try collect(ManagedFiles(path), store)
         var config = next.normalized()
-        try config.checkRegistries()
-        let saved = Set(try store.names())
-        for name in config.keychainNames where new[name] == nil {
+        let saved = Set(try store.names()).union(new.keys)
+        for pool in config.pools {
+            guard let host = imageHost(pool.baseImage), let registry = config.registries[host]
+            else { continue }
+            let setting = pool.guest == .linux ? "linux.base_image" : "vm.base_image"
+            try require(!registry.username.isEmpty, "\(setting): enter the user name for \(host)")
+            try require(
+                registry.tokenFile != Config.keychain
+                    || saved.contains(Config.registryName(host)),
+                "\(setting): enter the token for \(host)")
+        }
+        for name in config.keychainNames {
             try require(saved.contains(name), "\(name): is missing, enter it in Settings")
         }
-        let overlay = Overlay(new: new, store: store)
-        config = try await config.pinningImages {
-            try await pin($0, try config.registryLogin(for: $0, overlay))
+        config = try await config.pinningImages { image in
+            try await pin(image) {
+                try config.registryLogin(for: image) { try new[$0] ?? store.read($0) }
+            }
         }
         try config.validate()
         for (name, value) in new where config.keychainNames.contains(name) {
             try store.write(name, value)
         }
         try config.save(path)
+        // A running engine holds the lock. It can still use the old secrets, so the next start
+        // removes them.
+        guard (try? SecureFile.privateDirectory(config.stateRoot)) != nil,
+            let lock = try? lock(config.stateRoot)
+        else { return }
+        defer { close(lock) }
         removeUnusedSecrets(config, path, store)
     }
 
-    private func collect(_ files: ManagedFiles) throws -> (Config, [String: String]) {
+    private func collect(_ files: ManagedFiles, _ store: any SecretStore) throws -> (
+        Config, [String: String]
+    ) {
         var config = config
         var new: [String: String] = [:]
         func token(_ typed: String, _ setting: String?, _ name: String) throws -> String? {
             if !typed.isEmpty {
                 new[name] = try Credentials.parseToken(typed).reveal()
             } else if let setting, files.contains(setting) {
-                new[name] = try Credentials.readToken(.file(setting), files.noStore).reveal()
+                new[name] = try SharedToken(.file(setting), store).read().reveal()
             } else {
                 return setting
             }
@@ -66,7 +84,7 @@ public struct SaveRequest: Codable, Sendable {
             secrets.token, config.github.tokenFile, Config.tokenName)
         let typed = secrets.tokens.filter { !$0.value.isEmpty }.map(\.key)
         for repository in Set(typed + config.github.tokenFiles.keys) {
-            let setting = config.github.tokenFiles.first { sameName($0.key, repository) }?.value
+            let setting = config.github.ownTokenFile(for: repository)
             let file = try context(repository) {
                 try token(
                     secrets.tokens[repository] ?? "", setting, Config.tokenName(repository))
@@ -91,14 +109,6 @@ public struct SaveRequest: Codable, Sendable {
 
 /// The credential files that old versions of the app made next to the config.
 private struct ManagedFiles {
-    struct NoStore: SecretStore {
-        func read(_ name: String) throws -> String { throw Failure("\(name): no keychain") }
-        func write(_: String, _: String) throws {}
-        func delete(_: String) throws {}
-        func names() throws -> [String] { [] }
-    }
-
-    let noStore = NoStore()
     let token: String
     let key: String
     let tokens: String
@@ -115,26 +125,8 @@ private struct ManagedFiles {
     }
 }
 
-private struct Overlay: SecretStore {
-    let new: [String: String]
-    let store: any SecretStore
-
-    func read(_ name: String) throws -> String { try new[name] ?? store.read(name) }
-    func write(_: String, _: String) throws {}
-    func delete(_: String) throws {}
-    func names() throws -> [String] { [] }
-}
-
-public func removeUnusedSecrets(_ config: Config, _ path: String) {
-    removeUnusedSecrets(config, path, Keychain(configPath: path))
-}
-
-/// A running engine can still use the old secrets, and it holds the lock.
+/// The caller must hold the lock of the state directory.
 func removeUnusedSecrets(_ config: Config, _ path: String, _ store: any SecretStore) {
-    guard (try? SecureFile.privateDirectory(config.stateRoot)) != nil,
-        let lock = try? lock(config.stateRoot)
-    else { return }
-    defer { close(lock) }
     let files = ManagedFiles(path)
     if config.github.tokenFile == Config.keychain { unlink(files.token) }
     if config.github.privateKeyFile == Config.keychain { unlink(files.key) }
@@ -157,18 +149,21 @@ extension Config {
     }
     static func registryName(_ host: String) -> String { "registry \(host)" }
 
-    var keychainNames: Set<String> {
+    private var secretSources: [SecretSource] {
         var sources = github.tokenFiles.map { SecretSource($0.value, Self.tokenName($0.key)) }
         sources += registries.map { SecretSource($0.value.tokenFile, Self.registryName($0.key)) }
         if let file = github.tokenFile { sources.append(SecretSource(file, Self.tokenName)) }
         if let file = github.privateKeyFile { sources.append(SecretSource(file, Self.appKeyName)) }
-        return Set(sources.compactMap(\.name))
+        return sources
     }
+
+    var keychainNames: Set<String> { Set(secretSources.compactMap(\.name)) }
 
     /// Old versions of the app kept the secrets in files.
     public func hasSecretFiles(for path: String) -> Bool {
         let files = ManagedFiles(path)
-        let shared = [github.tokenFile, github.privateKeyFile].compactMap(\.self)
-        return (shared + github.tokenFiles.values).contains(where: files.contains)
+        return secretSources.contains {
+            if case .file(let file) = $0 { files.contains(file) } else { false }
+        }
     }
 }

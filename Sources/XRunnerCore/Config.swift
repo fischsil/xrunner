@@ -166,7 +166,7 @@ public struct Config: Codable, Equatable, Sendable {
         }
     }
 
-    enum Auth: Equatable {
+    enum Auth: Hashable {
         case app(clientID: String, installationID: Int, key: SecretSource)
         case token(SecretSource)
     }
@@ -384,7 +384,7 @@ extension Config {
             next.vm.warm = 0
             next.linux?.warm = 0
         }
-        let hosts = pools.compactMap { imageHost($0.baseImage) }
+        let hosts = [vm.baseImage, linux?.baseImage].compactMap(\.self).compactMap(imageHost)
         next.registries = registries.filter { hosts.contains($0.key) }
         if let targets {
             next.github.tokenFiles = github.tokenFiles.filter { name, _ in
@@ -493,7 +493,11 @@ extension Config.GitHub {
     public var usesDefaultGroup: Bool { runnerGroup?.lowercased() == Config.defaultGroup }
 
     public func ownTokenFile(for target: Config.Target) -> String? {
-        tokenFiles.first { sameName($0.key, target.name) }?.value
+        ownTokenFile(for: target.name)
+    }
+
+    func ownTokenFile(for name: String) -> String? {
+        tokenFiles.first { sameName($0.key, name) }?.value
     }
 
     public mutating func setOwnTokenFile(_ file: String?, for name: String) {

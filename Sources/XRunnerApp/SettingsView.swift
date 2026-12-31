@@ -289,7 +289,7 @@ private struct ImageSection: View {
         if let registry = unwrapped($draft.config.registries[host]) {
             TextField("User name for \(host)", text: registry.username)
             SecureField(
-                "Token for \(host)", text: token(host),
+                "Token for \(host)", text: optional($draft.registryTokens[host]),
                 prompt: hint(
                     model.config.registries[host] == nil
                         ? "Token that can read packages" : "Saved, paste to replace"))
@@ -303,14 +303,6 @@ private struct ImageSection: View {
             draft.config.registries[host] =
                 $0 ? model.config.registries[host] ?? Config.Registry() : nil
             draft.registryTokens[host] = nil
-        }
-    }
-
-    private func token(_ host: String) -> Binding<String> {
-        Binding {
-            draft.registryTokens[host] ?? ""
-        } set: {
-            draft.registryTokens[host] = $0.isEmpty ? nil : $0
         }
     }
 }

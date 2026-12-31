@@ -229,10 +229,13 @@ actor GitHub: RunnerAPI {
     private var pendingLogin: Login?
 
     static func all(_ config: Config, _ store: any SecretStore) throws -> [GitHub] {
+        var loaded: [Config.Auth: Credentials] = [:]
         let logins = try config.github.targets().map { target in
-            let credentials = try context(target.name) {
-                try Credentials.load(config.github.auth(for: target), store)
-            }
+            let auth = try config.github.auth(for: target)
+            let credentials =
+                try loaded[auth]
+                ?? context(target.name) { try Credentials.load(auth, store) }
+            loaded[auth] = credentials
             return (target, credentials)
         }
         return config.pools.flatMap { pool in
@@ -293,8 +296,7 @@ actor GitHub: RunnerAPI {
 
     private func login() async throws -> Secret {
         switch credentials {
-        case .token(let source, let store):
-            return try await onThread { Result { try Credentials.readToken(source, store) } }.get()
+        case .token(let token): return try await onThread { try token.read() }
         case .app(let clientID, let installationID, let key):
             let request = try post(
                 "/app/installations/\(installationID)/access_tokens", "Bearer",
