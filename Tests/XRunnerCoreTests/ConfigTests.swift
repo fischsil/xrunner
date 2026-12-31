@@ -53,7 +53,7 @@ let withLinux = example.replacingOccurrences(
     #expect(try Config.parse(example).pools.map(\.guest) == [.macOS])
     let config = try Config.parse(withLinux)
     #expect(config.linux == Config.Linux())
-    #expect(config.pools.map(\.label) == ["mac-vm", "linux-vm"])
+    #expect(config.labels == ["mac-vm", "linux-vm"])
     #expect(config.pools.map(\.max) == [1, 2])
     #expect(config.repositories.map(\.name) == ["your-org (mac-vm)", "your-org (linux-vm)"])
     #expect(try Config.parse(example).repositories.map(\.name) == ["your-org"])

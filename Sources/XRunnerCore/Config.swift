@@ -2,6 +2,8 @@ import Foundation
 
 public struct Config: Codable, Equatable, Sendable {
     public static let maxMacVMs = 2
+    public static let maxLinuxVMs = 16
+    public static let linuxDiskGB = 20...2048
     static let defaultGroup = "default"
 
     public var github = GitHub()
@@ -567,8 +569,11 @@ extension Config.Linux {
         try checkLabel(name, "linux.name")
         try require(isSHA256(runnerSHA256), "linux.runner_sha256: must be 64 lowercase hex digits")
         try checkMachine(self, "linux", minMemoryMB: 2048)
-        try require((1...16).contains(max), "linux.max: must be between 1 and 16")
-        try require((20...2048).contains(diskGB), "linux.disk_gb: must be between 20 and 2048")
+        try require(
+            (1...Config.maxLinuxVMs).contains(max),
+            "linux.max: must be between 1 and \(Config.maxLinuxVMs)")
+        try require(
+            Config.linuxDiskGB.contains(diskGB), "linux.disk_gb: must be between 20 and 2048")
     }
 }
 

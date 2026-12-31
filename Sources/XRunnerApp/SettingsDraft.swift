@@ -106,20 +106,24 @@ struct SettingsDraft: Equatable {
 
 enum SettingsPane: String, CaseIterable {
     case github = "GitHub"
-    case machines = "Virtual Machines"
+    case mac = "macOS"
+    case linux = "Linux"
     case network = "Network"
     case advanced = "Advanced"
 
     /// The errors of the config start with the name of the setting.
     init?(problem: String) {
         let advanced = [
-            "vm.base_image", "vm.bake_scripts", "vm.boot", "vm.idle", "vm.job", "runner.version",
-            "runner.sha256", "tools.",
+            "vm.bake_scripts", "vm.boot", "vm.idle", "vm.job", "runner.version",
+            "runner.sha256", "tools.", "linux.bake_scripts",
+            "linux.runner_sha256",
         ]
         if advanced.contains(where: problem.hasPrefix) {
             self = .advanced
         } else if problem.hasPrefix("vm.") || problem.hasPrefix("runner.") {
-            self = .machines
+            self = .mac
+        } else if problem.hasPrefix("linux.") {
+            self = .linux
         } else if problem.hasPrefix("network.") {
             self = .network
         } else if problem.hasPrefix("github") {

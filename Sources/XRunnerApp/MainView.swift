@@ -110,9 +110,11 @@ struct OverviewView: View {
     }
 
     private var emptyText: String {
-        let max = model.config.vm.max
+        let limit = [
+            "\(model.config.vm.max) macOS", model.config.linux.map { "\($0.max) Linux" },
+        ].compactMap(\.self).joined(separator: " and ")
         return model.activity == .running
-            ? "xrunner starts a VM for each job, at most \(max) at the same time"
+            ? "xrunner starts a VM for each job, at most \(limit) at the same time"
             : "No VMs"
     }
 }
@@ -170,8 +172,10 @@ private struct VMRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer").foregroundStyle(vm.phase.color).frame(width: 22)
-            RowTitle(title: vm.job?.name ?? vm.name, detail: vm.job?.repository ?? "No job yet")
+            Image(systemName: vm.guest.symbol).foregroundStyle(vm.phase.color).frame(width: 22)
+            RowTitle(
+                title: vm.job?.name ?? vm.name,
+                detail: "\(vm.guest.title) · \(vm.job?.repository ?? "No job yet")")
             Spacer()
             Text(Date(timeIntervalSince1970: Double(vm.since)), style: .timer)
                 .monospacedDigit().foregroundStyle(.secondary)

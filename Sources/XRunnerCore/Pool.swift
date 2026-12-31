@@ -33,6 +33,8 @@ extension Config {
         return [mac] + (linux.map { [$0] } ?? [])
     }
 
+    public var labels: [String] { pools.map(\.label) }
+
     func title(_ target: Target, _ pool: Pool) -> String {
         linux == nil ? target.name : "\(target.name) (\(pool.label))"
     }
