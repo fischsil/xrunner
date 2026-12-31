@@ -4,14 +4,20 @@ let verifyPrefix = "verify-"
 
 private let addresses = #"""
     set -e
-    echo "$(route -n get default | awk '/gateway:/ {print $2}') $(ipconfig getifaddr en0)"
+    if [ "$(uname)" = Darwin ]; then
+      echo "$(route -n get default | awk '/gateway:/ {print $2}') $(ipconfig getifaddr en0)"
+    else
+      ip -4 route get 1.1.1.1 | sed -nE 's/.* via ([0-9.]+) .* src ([0-9.]+) .*/\1 \2/p'
+    fi
     """#
 
 private let internet = "curl -sS -o /dev/null --max-time 20 https://github.com"
 
 private let connect = #"""
     command -v nc > /dev/null || { echo missing; exit; }
-    if nc -z -G 3 -w 3 "$1" "$2" 2> /dev/null; then echo open; else echo blocked; fi
+    connect_limit=
+    if [ "$(uname)" = Darwin ]; then connect_limit=-G3; fi
+    if nc -z $connect_limit -w 3 "$1" "$2" 2> /dev/null; then echo open; else echo blocked; fi
     """#
 
 func verify(_ vms: some VMs, image: String, boot: Duration, reachesInternet: Bool) async throws {
@@ -42,6 +48,8 @@ private func runChecks(_ vms: some VMs, _ vm: String, _ boot: Duration, _ reache
         _ = try await context("the guest cannot reach GitHub") {
             try await vms.execute(vm, internet, [], .none)
         }
+        let answer = try await vms.execute(vm, connect, ["github.com", "443"], .none)
+        try require(answer.hasSuffix("open"), "the port test does not work in the guest")
         say("ok    guest resolves DNS and reaches https://github.com")
     }
 

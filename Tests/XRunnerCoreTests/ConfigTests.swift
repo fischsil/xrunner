@@ -46,6 +46,54 @@ func message(_ body: () throws -> Any) -> String {
     #expect(try config.github.targets()[0].owner == "your-org")
 }
 
+let withLinux = example.replacingOccurrences(
+    of: "\"network\":", with: "\"linux\": {}, \"network\":")
+
+@Test func linuxIsOffUntilTheConfigHasIt() throws {
+    #expect(try Config.parse(example).pools.map(\.guest) == [.macOS])
+    let config = try Config.parse(withLinux)
+    #expect(config.linux == Config.Linux())
+    #expect(config.pools.map(\.label) == ["mac-vm", "linux-vm"])
+    #expect(config.pools.map(\.max) == [1, 2])
+    #expect(config.repositories.map(\.name) == ["your-org (mac-vm)", "your-org (linux-vm)"])
+    #expect(try Config.parse(example).repositories.map(\.name) == ["your-org"])
+}
+
+@Test func rejectsAnInvalidLinuxSection() throws {
+    func problem(_ change: (inout Config.Linux) -> Void) throws -> String {
+        var linux = Config.Linux()
+        change(&linux)
+        var config = try Config.parse(example)
+        config.linux = linux
+        return message { try config.validate() }
+    }
+    #expect(try problem { _ in }.isEmpty)
+    #expect(try problem { $0.name = "Mac-VM" }.contains("linux.name: must differ"))
+    #expect(try problem { $0.name = "a b" }.contains("linux.name"))
+    #expect(try problem { $0.baseImage = "ghcr.io/a:latest" }.contains("linux.base_image"))
+    #expect(try problem { $0.runnerSHA256 = "x" }.contains("linux.runner_sha256"))
+    #expect(try problem { $0.memoryMB = 1024 }.contains("linux.memory_mb"))
+    #expect(try problem { $0.diskGB = 10 }.contains("linux.disk_gb"))
+    #expect(try problem { $0.max = 17 }.contains("linux.max"))
+    #expect(try problem { $0.warm = 3 }.contains("linux.warm"))
+    let typo = withLinux.replacingOccurrences(of: "{}", with: #"{"cpu": 2}"#)
+    #expect(message { try Config.parse(typo) }.contains("linux.cpu: unknown setting"))
+}
+
+@Test func onlyANewOrChangedImageIsBuilt() throws {
+    let old = try Config.parse(example)
+    var next = old
+    next.linux = Config.Linux()
+    #expect(next.needsNewImage(after: old))
+    #expect(!old.needsNewImage(after: next))
+    var other = next
+    other.linux?.max = 4
+    other.linux?.name = "ubuntu"
+    #expect(!other.needsNewImage(after: next))
+    other.linux?.diskGB = 80
+    #expect(other.needsNewImage(after: next))
+}
+
 @Test func savesEverySetting() throws {
     var config = try Config.parse(example)
     config.debug = true
@@ -54,6 +102,16 @@ func message(_ body: () throws -> Any) -> String {
     config.vm.warm = 1
     config.vm.idleTimeoutMinutes = 7
     config.vm.bakeScripts = "/bake"
+    var linux = Config.Linux()
+    linux.name = "ubuntu"
+    linux.runnerSHA256 = String(repeating: "a", count: 64)
+    linux.bakeScripts = "/linux"
+    linux.cpus = 2
+    linux.memoryMB = 2048
+    linux.diskGB = 80
+    linux.max = 5
+    linux.warm = 1
+    config.linux = linux
     config.network = .init()
     config.network.allow = ["10.1.0.0/16"]
     config.network.blockInternet = true
@@ -93,6 +151,8 @@ private func several(_ names: String...) throws -> Config {
 @Test func normalizesOnlyWhatTheURLsForbid() throws {
     var config = try Config.parse(example)
     config.vm.warm = 1
+    config.linux = Config.Linux()
+    config.linux?.warm = 1
     #expect(config.normalized() == config)
     config.github.urls = ["https://github.com/me/one"]
     var next = config.normalized()
@@ -100,7 +160,7 @@ private func several(_ names: String...) throws -> Config {
     #expect(next.vm.warm == 1)
     config.github.urls.append("https://github.com/me/two")
     next = config.normalized()
-    #expect(next.vm.warm == 0)
+    #expect(next.vm.warm == 0 && next.linux?.warm == 0)
     try next.validate()
 }
 
@@ -113,6 +173,10 @@ private func several(_ names: String...) throws -> Config {
     config.vm.warm = 1
     #expect(message { try config.validate() }.contains("vm.warm"))
     config.vm.warm = 0
+    config.linux = Config.Linux()
+    config.linux?.warm = 1
+    #expect(message { try config.validate() }.contains("linux.warm"))
+    config.linux = nil
     config.github.allowedRepositories = ["me/one"]
     #expect(message { try config.validate() }.contains("must contain me/two"))
     config.github.allowedRepositories = ["me/one", "me/TWO"]

@@ -75,7 +75,7 @@ func failure(_ body: () async throws -> some Any) async -> String {
         let rig = try TartRig()
         for folder in ["vm", "oci"] { try SecureFile.privateDirectory(rig.directory.file(folder)) }
         for name in ["vm/image-1", "oci/old", "oci/base"] { try rig.directory.write(name, "") }
-        try await rig.tart.removeDownloads(except: "base")
+        try await rig.tart.removeDownloads(except: ["base"])
         let left = try FileManager.default.contentsOfDirectory(atPath: rig.directory.file("oci"))
         #expect(left == ["base"])
         #expect(try await rig.tart.list() == ["image-1"])
@@ -97,6 +97,18 @@ func failure(_ body: () async throws -> some Any) async -> String {
         }
         #expect(run.contains("--net-softnet-block=in 0.0.0.0/0,out @host"))
         #expect(!run.contains("--dir"))
+    }
+
+    @Test func changesTheDiskOnlyWhenItIsSet() async throws {
+        let rig = try TartRig()
+        try await rig.tart.resize("a", cpus: 2, memoryMB: 4096, diskGB: nil)
+        try await rig.tart.resize("b", cpus: 2, memoryMB: 4096, diskGB: 50)
+        #expect(
+            try rig.directory.read("argv") == """
+                set a --cpu 2 --memory 4096
+                set b --cpu 2 --memory 4096 --disk-size 50
+
+                """)
     }
 
     @Test func readsTheDownloadProgress() {

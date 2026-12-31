@@ -67,12 +67,12 @@ final class FakeVMs: VMs {
         }
     }
 
-    func removeDownloads(except base: String) async throws {
-        set { $0.calls.append("removeDownloads except \(base)") }
+    func removeDownloads(except bases: [String]) async throws {
+        set { $0.calls.append("removeDownloads except \(bases.joined(separator: " "))") }
     }
 
-    func resize(_ name: String, cpus: Int, memoryMB: Int) async throws {
-        set { $0.calls.append("resize \(name) \(cpus) \(memoryMB)") }
+    func resize(_ name: String, cpus: Int, memoryMB: Int, diskGB: Int?) async throws {
+        set { $0.calls.append("resize \(name) \(cpus) \(memoryMB) \(diskGB ?? 0)") }
     }
 
     func rename(_ name: String, to newName: String) async throws {

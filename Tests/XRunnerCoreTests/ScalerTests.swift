@@ -17,12 +17,13 @@ private struct Rig {
         state = try TemporaryDirectory()
         try SecureFile.privateDirectory(state.file("logs"))
         let settings = Scaler.Settings(
-            image: "image-1", max: max, warm: warm, bootTimeout: .seconds(300),
+            guest: .macOS, image: "image-1", max: max, warm: warm, bootTimeout: .seconds(300),
             idleTimeout: .seconds(3600), jobTimeout: .seconds(7200),
             allowedRepositories: ["org/app"], origin: "https://github.com",
             state: state.path)
         scaler = Scaler(
-            settings, vms: vms, githubs: [github, second], monitor: monitor, time: time)
+            settings, vms: vms, githubs: [github, second], monitor: monitor,
+            history: JobHistory(in: state.path), time: time)
     }
 
     var jobs: [JobRecord] { JobHistory(in: state.path).jobs }
@@ -305,6 +306,28 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         #expect(jobs.map(\.result) == ["failed", "succeeded"])
         #expect(jobs.map(\.duration) == [nil, .seconds(65)])
         #expect(rig.monitor.snapshot.historyRevision == 3)
+    }
+
+    @Test func theGuestsHaveTheirOwnLimits() async throws {
+        let rig = try Rig(1)
+        let history = JobHistory(in: rig.state.path)
+        let settings = Scaler.Settings(
+            guest: .linux, image: "image-2", max: 2, warm: 0, bootTimeout: .seconds(300),
+            idleTimeout: .seconds(3600), jobTimeout: .seconds(7200), allowedRepositories: [],
+            origin: "https://github.com", state: rig.state.path)
+        let linux = Scaler(
+            settings, vms: rig.vms, githubs: [FakeGitHub()], monitor: rig.monitor,
+            history: history, time: rig.time)
+        let message = Message(id: 1, statistics: Statistics(assignedJobs: 5))
+        try await linux.handle(rig.queue, message, from: 0)
+        try await rig.send(5)
+        try await eventually("all VMs wait for a job") {
+            rig.monitor.snapshot.vms.map(\.phase) == [.idle, .idle, .idle]
+        }
+        #expect(rig.monitor.snapshot.vms.map(\.guest) == [.macOS, .linux, .linux])
+        #expect(rig.vms.called("clone image-1") == 1 && rig.vms.called("clone image-2") == 2)
+        try await linux.shutdown(limit: .seconds(10))
+        #expect(rig.monitor.snapshot.vms.map(\.guest) == [.macOS])
     }
 
     @Test func aBrokenHistoryDoesNotStopJobs() async throws {

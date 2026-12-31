@@ -34,6 +34,14 @@
     // Show each VM in a window. If you close it, the VM stops and its job fails.
     // "show_window": true
   },
+  // Also runs Linux VMs, with Docker. Remove the comments to turn it on. Each setting is optional.
+  // "linux": {
+  //   "name": "linux-vm",
+  //   "cpus": 4,
+  //   "memory_mb": 4096,
+  //   "disk_gb": 50,
+  //   "max": 2
+  // },
   "network": {
     // Private networks that jobs can reach. The host itself always stays blocked.
     "allow": []

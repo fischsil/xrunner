@@ -50,6 +50,30 @@ private let installXcode = #"""
 
 private let shutDown = "sync; exec sudo -n /sbin/shutdown -h now"
 
+private let setUpLinux = ImageSpec.Script(
+    name: "Linux setup",
+    content: #"""
+        set -e
+        export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+        root() { sudo -n --preserve-env=DEBIAN_FRONTEND,NEEDRESTART_SUSPEND "$@"; }
+        root systemctl mask --now apt-daily.timer apt-daily-upgrade.timer \
+          apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
+        root dpkg --configure -a
+        echo 'DPkg::Lock::Timeout "300";' | root tee /etc/apt/apt.conf.d/90xrunner
+        root "$HOME/actions-runner/bin/installdependencies.sh"
+        root apt-get install -y docker.io docker-buildx docker-compose-v2 \
+          qemu-user-static binfmt-support
+        root apt-get clean
+        root usermod -aG docker "$(id -un)"
+        id -nG "$(id -un)" | grep -qw docker
+        systemctl is-enabled docker
+        test -e /proc/sys/fs/binfmt_misc/qemu-x86_64
+        """#)
+
+// Clones with the same machine ID can get the same address from DHCP.
+private let resetMachineID = ImageSpec.Script(
+    name: "machine ID reset", content: "sudo -n truncate -s 0 /etc/machine-id")
+
 struct ImageSpec: Encodable, Sendable {
     struct Script: Encodable, Sendable {
         let name: String
@@ -80,20 +104,25 @@ struct ImageSpec: Encodable, Sendable {
     let xcode: Xcode?
     let cpus: Int
     let memoryMB: Int
+    let diskGB: Int?
+    let guest: Guest
     let bootTimeout: Duration
 
     enum CodingKeys: CodingKey {
-        case base, runnerVersion, runnerSHA256, scripts, xcode, cpus, memoryMB
+        case base, runnerVersion, runnerSHA256, scripts, xcode, cpus, memoryMB, diskGB
     }
 
-    init(_ config: Config) throws {
-        base = config.vm.baseImage
+    init(_ config: Config, _ pool: Pool) throws {
+        base = pool.baseImage
         runnerVersion = config.runner.version
-        runnerSHA256 = config.runner.sha256
-        scripts = try config.vm.bakeScripts.map(loadScripts) ?? []
-        xcode = try config.vm.xcode.map(Xcode.init)
-        cpus = config.vm.cpus
-        memoryMB = config.vm.memoryMB
+        runnerSHA256 = pool.runnerSHA256
+        let own = try pool.bakeScripts.map(loadScripts) ?? []
+        scripts = pool.guest == .linux ? [setUpLinux] + own + [resetMachineID] : own
+        xcode = try pool.xcode.map(Xcode.init)
+        cpus = pool.cpus
+        memoryMB = pool.memoryMB
+        diskGB = pool.diskGB
+        guest = pool.guest
         bootTimeout = config.vm.bootTimeout
     }
 
@@ -109,7 +138,7 @@ struct ImageSpec: Encodable, Sendable {
 
     var runnerURL: String {
         "https://github.com/actions/runner/releases/download/v\(runnerVersion)/"
-            + "actions-runner-osx-arm64-\(runnerVersion).tar.gz"
+            + "actions-runner-\(guest == .linux ? "linux" : "osx")-arm64-\(runnerVersion).tar.gz"
     }
 }
 
@@ -124,18 +153,22 @@ private func loadScripts(_ directory: String) throws -> [ImageSpec.Script] {
         }
 }
 
-func ensureImage(_ vms: some VMs, _ spec: ImageSpec, cache: String, http: HTTP = HTTP())
-    async throws -> String
+func ensureImages(_ vms: some VMs, _ specs: [ImageSpec], cache: String, http: HTTP = HTTP())
+    async throws -> [String]
 {
-    let id = try spec.id()
-    let name = imagePrefix + id
     let existing = try await vms.list()
-    if !existing.contains(name) {
-        try await build(vms, spec, id, to: name, cache: cache, http: http)
+    var names: [String] = []
+    for spec in specs {
+        let id = try spec.id()
+        let name = imagePrefix + id
+        if !existing.contains(name) {
+            try await build(vms, spec, id, to: name, cache: cache, http: http)
+        }
+        names.append(name)
     }
-    let old = existing.filter { $0.hasPrefix(imagePrefix) && $0 != name }
-    await removeUnused(vms, old, spec, cache: cache)
-    return name
+    let old = existing.filter { $0.hasPrefix(imagePrefix) && !names.contains($0) }
+    await removeUnused(vms, old, specs, cache: cache)
+    return names
 }
 
 private func build(
@@ -163,16 +196,17 @@ private func build(
 }
 
 private func removeUnused(
-    _ vms: some VMs, _ images: [String], _ spec: ImageSpec, cache: String
+    _ vms: some VMs, _ images: [String], _ specs: [ImageSpec], cache: String
 ) async {
     for image in images {
         Log.info("removing old image image=\(image)")
         do { try await vms.destroy(image) } catch { Log.warn("\(error)") }
     }
-    do { try await vms.removeDownloads(except: spec.base) } catch { Log.warn("\(error)") }
+    do { try await vms.removeDownloads(except: specs.map(\.base)) } catch { Log.warn("\(error)") }
     let files = (try? FileManager.default.contentsOfDirectory(atPath: cache)) ?? []
     let suffixes = [archiveSuffix, archiveSuffix + partialSuffix]
-    for file in files where file != spec.runnerSHA256 + archiveSuffix {
+    let current = specs.map { $0.runnerSHA256 + archiveSuffix }
+    for file in files where !current.contains(file) {
         if file == shareName || suffixes.contains(where: file.hasSuffix) {
             try? FileManager.default.removeItem(atPath: "\(cache)/\(file)")
         }
@@ -193,7 +227,8 @@ private func bake(
     try await withThrowingTaskGroup { group in
         group.addTask {
             try await vms.clone(spec.base, to: vm)
-            try await vms.resize(vm, cpus: spec.cpus, memoryMB: spec.memoryMB)
+            try await vms.resize(
+                vm, cpus: spec.cpus, memoryMB: spec.memoryMB, diskGB: spec.diskGB)
         }
         if let xcode = spec.xcode { group.addTask { try await pack(xcode, into: share) } }
         try await group.waitForAll()

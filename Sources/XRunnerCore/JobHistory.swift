@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct JobRecord: Codable, Equatable, Sendable, Identifiable {
     public var job: Snapshot.Job
@@ -14,18 +15,27 @@ public struct JobRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-public struct JobHistory: Sendable {
+public final class JobHistory: Sendable {
     static let kept = 1000
 
+    private struct State {
+        var jobs: [JobRecord] = []
+        var revision = 0
+    }
+
     private let path: String
-    private(set) var jobs: [JobRecord]
-    private(set) var revision = 0
+    private let state = Mutex(State())
+
+    var jobs: [JobRecord] { state.withLock { $0.jobs } }
+    var revision: Int { state.withLock { $0.revision } }
 
     init(in state: String) {
         path = Self.path(in: state)
-        do { jobs = try Self.read(path) } catch {
+        do {
+            let jobs = try Self.read(path)
+            self.state.withLock { $0.jobs = jobs }
+        } catch {
             Log.warn("cannot read the job history: \(error)")
-            jobs = []
         }
     }
 
@@ -45,11 +55,11 @@ public struct JobHistory: Sendable {
 
     private static func path(in state: String) -> String { "\(state)/jobs.json" }
 
-    mutating func started(_ job: Snapshot.Job, at time: Int?) {
+    func started(_ job: Snapshot.Job, at time: Int?) {
         update(job) { $0.started = $0.started ?? time ?? unixNow() }
     }
 
-    mutating func completed(_ job: Snapshot.Job, _ result: String, from: Int?, to: Int?) {
+    func completed(_ job: Snapshot.Job, _ result: String, from: Int?, to: Int?) {
         update(job) {
             $0.started = from ?? $0.started
             $0.finished = to ?? unixNow()
@@ -57,22 +67,28 @@ public struct JobHistory: Sendable {
         }
     }
 
-    private mutating func update(_ job: Snapshot.Job, _ change: (inout JobRecord) -> Void) {
-        let index = jobs.firstIndex { $0.id == job.id }
-        var record = index.map { jobs[$0] } ?? JobRecord(job: job)
+    private func update(_ job: Snapshot.Job, _ change: (inout JobRecord) -> Void) {
+        state.withLock { update(&$0, job, change) }
+    }
+
+    private func update(
+        _ state: inout State, _ job: Snapshot.Job, _ change: (inout JobRecord) -> Void
+    ) {
+        let index = state.jobs.firstIndex { $0.id == job.id }
+        var record = index.map { state.jobs[$0] } ?? JobRecord(job: job)
         // GitHub can deliver a message again.
         guard record.result == nil else { return }
         change(&record)
         if let index {
-            if jobs[index] == record { return }
-            jobs[index] = record
+            if state.jobs[index] == record { return }
+            state.jobs[index] = record
         } else {
-            jobs.insert(record, at: 0)
+            state.jobs.insert(record, at: 0)
         }
-        revision += 1
-        jobs = Array(jobs.prefix(Self.kept))
+        state.revision += 1
+        state.jobs = Array(state.jobs.prefix(Self.kept))
         do {
-            let text = String(decoding: try JSONEncoder().encode(jobs), as: UTF8.self)
+            let text = String(decoding: try JSONEncoder().encode(state.jobs), as: UTF8.self)
             try SecureFile.replace(path, text)
         } catch {
             Log.warn("cannot save the job history: \(error)")
