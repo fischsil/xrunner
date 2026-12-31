@@ -176,7 +176,9 @@ actor Scaler {
     }
 
     private func jobStarted(_ job: Job, _ source: Int) {
-        if isAllowed(job) { history.started(describe(job), at: job.assigned) }
+        if isAllowed(job) {
+            history.started(describe(job), on: settings.guest, at: job.assigned)
+        }
         guard var runner = runners[job.runner] else { return clearBackoff(source) }
         guard isAllowed(job) else {
             Log.error(
@@ -201,7 +203,8 @@ actor Scaler {
 
     private func jobCompleted(_ job: Job, _ source: Int) {
         history.completed(
-            describe(job), printable(job.result), from: job.assigned, to: job.finished)
+            describe(job), on: settings.guest, printable(job.result), from: job.assigned,
+            to: job.finished)
         guard let runner = runners[job.runner] else { return clearBackoff(source) }
         guard runner.completed == nil else { return }
         Log.info(

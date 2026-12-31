@@ -194,7 +194,7 @@ private struct JobRow: View {
         let (title, symbol, color) = outcome
         HStack(spacing: 12) {
             Image(systemName: symbol).foregroundStyle(color).frame(width: 22)
-            RowTitle(title: record.job.name, detail: record.job.repository)
+            RowTitle(title: record.job.name, detail: detail)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(verbatim: title).foregroundStyle(color)
@@ -203,6 +203,11 @@ private struct JobRow: View {
             .fixedSize()
             JobLink(job: record.job)
         }
+    }
+
+    private var detail: String {
+        [record.guest?.title, record.job.repository, record.vm].compactMap(\.self)
+            .joined(separator: " · ")
     }
 
     private var times: String {

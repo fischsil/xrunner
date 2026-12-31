@@ -221,8 +221,8 @@ the app, it destroys the VMs first.
 
 The menu bar shows the current state, for example "Building", "Waiting" or the name of the running job. Select the job in the menu to open its log.
 
-**Overview** shows the connection to each repository and the job history: the result, the start time and
-the duration. The history keeps the newest 1000 jobs in
+**Overview** shows the connection to each repository and the job history: the VM, the result, the start
+time and the duration. The history keeps the newest 1000 jobs in
 `~/Library/Application Support/xrunner/jobs.json`. "No result" means that GitHub did not report the end of the
 job, for example because xrunner stopped.
 

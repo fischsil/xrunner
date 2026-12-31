@@ -305,6 +305,8 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         let jobs = rig.jobs
         #expect(jobs.map(\.result) == ["failed", "succeeded"])
         #expect(jobs.map(\.duration) == [nil, .seconds(65)])
+        #expect(jobs.map(\.vm) == ["xr-gone", vm])
+        #expect(jobs.map(\.guest) == [.macOS, .macOS])
         #expect(rig.monitor.snapshot.historyRevision == 3)
     }
 
@@ -328,6 +330,14 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         #expect(rig.vms.called("clone image-1") == 1 && rig.vms.called("clone image-2") == 2)
         try await linux.shutdown(limit: .seconds(10))
         #expect(rig.monitor.snapshot.vms.map(\.guest) == [.macOS])
+    }
+
+    @Test func readsAHistoryWithoutTheGuest() throws {
+        let state = try TemporaryDirectory()
+        let old = #"[{"job":{"id":"xr-1","name":"build","repository":"org/app"}}]"#
+        try SecureFile.replace(state.file("jobs.json"), old)
+        let jobs = JobHistory(in: state.path).jobs
+        #expect(jobs.map(\.vm) == ["xr-1"] && jobs.map(\.guest) == [nil])
     }
 
     @Test func aBrokenHistoryDoesNotStopJobs() async throws {

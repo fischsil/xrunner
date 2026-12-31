@@ -3,11 +3,13 @@ import Synchronization
 
 public struct JobRecord: Codable, Equatable, Sendable, Identifiable {
     public var job: Snapshot.Job
+    public var guest: Guest?
     public var started: Int?
     public var finished: Int?
     public var result: String?
 
     public var id: String { job.id }
+    public var vm: String { job.id }
 
     public var duration: Duration? {
         guard let started, let finished, finished >= started else { return nil }
@@ -55,27 +57,32 @@ public final class JobHistory: Sendable {
 
     private static func path(in state: String) -> String { "\(state)/jobs.json" }
 
-    func started(_ job: Snapshot.Job, at time: Int?) {
-        update(job) { $0.started = $0.started ?? time ?? unixNow() }
+    func started(_ job: Snapshot.Job, on guest: Guest, at time: Int?) {
+        update(job, guest) { $0.started = $0.started ?? time ?? unixNow() }
     }
 
-    func completed(_ job: Snapshot.Job, _ result: String, from: Int?, to: Int?) {
-        update(job) {
+    func completed(
+        _ job: Snapshot.Job, on guest: Guest, _ result: String, from: Int?, to: Int?
+    ) {
+        update(job, guest) {
             $0.started = from ?? $0.started
             $0.finished = to ?? unixNow()
             $0.result = result
         }
     }
 
-    private func update(_ job: Snapshot.Job, _ change: (inout JobRecord) -> Void) {
-        state.withLock { update(&$0, job, change) }
+    private func update(
+        _ job: Snapshot.Job, _ guest: Guest, _ change: (inout JobRecord) -> Void
+    ) {
+        state.withLock { update(&$0, job, guest, change) }
     }
 
     private func update(
-        _ state: inout State, _ job: Snapshot.Job, _ change: (inout JobRecord) -> Void
+        _ state: inout State, _ job: Snapshot.Job, _ guest: Guest,
+        _ change: (inout JobRecord) -> Void
     ) {
         let index = state.jobs.firstIndex { $0.id == job.id }
-        var record = index.map { state.jobs[$0] } ?? JobRecord(job: job)
+        var record = index.map { state.jobs[$0] } ?? JobRecord(job: job, guest: guest)
         // GitHub can deliver a message again.
         guard record.result == nil else { return }
         change(&record)
