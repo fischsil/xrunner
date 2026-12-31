@@ -2,7 +2,7 @@
 
 import Foundation
 
-public let version = "0.1.0"
+public let version = "0.2.0"
 
 private let scaleSets = "_apis/runtime/runnerscalesets"
 let runnersPath = "_apis/distributedtask/pools/0/agents"
