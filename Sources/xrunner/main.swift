@@ -11,6 +11,7 @@ let usage = """
       run           Run jobs until SIGINT or SIGTERM
       run --events  Also write the status to stdout as JSON lines, stop when stdin closes
       unregister    Delete the scale set from GitHub
+      save          Save the settings that the app sends to stdin
 
     """
 
@@ -80,9 +81,14 @@ nonisolated func watchSignals(_ stop: Latch) {
 
 var code: Int32 = 0
 do {
+    if action == .save {
+        let input = try FileHandle.standardInput.readToEnd() ?? Data()
+        try await JSONDecoder().decode(SaveRequest.self, from: input).save(to: path)
+        exit(0)
+    }
     let config = try Config.load(path)
     if config.debug { Log.enableDebug() }
-    try await Engine(config, monitor: monitor, stop: stop).execute(action) {
+    try await Engine(config, path: path, monitor: monitor, stop: stop).execute(action) {
         watchSignals(stop)
     }
     monitor.enter(.stopped)

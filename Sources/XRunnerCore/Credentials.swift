@@ -1,30 +1,24 @@
 import Foundation
 import Security
+import Synchronization
 
 enum Credentials: Sendable {
     case app(clientID: String, installationID: Int, key: RSAKey)
-    case token(file: String)
+    case token(SharedToken)
 
-    static func load(_ auth: Config.Auth) throws -> Self {
+    static func load(_ auth: Config.Auth, _ store: any SecretStore) throws -> Self {
         switch auth {
-        case .app(let clientID, let installationID, let keyFile):
+        case .app(let clientID, let installationID, let source):
             let pem = try context("GitHub App private key") {
-                try SecureFile.read(keyFile, .ownerOnly, limit: 64 << 10)
+                try source.read(limit: 64 << 10, store.read)
             }
             return .app(
                 clientID: clientID, installationID: installationID, key: try RSAKey(pem: pem))
-        case .token(let file):
-            _ = try readToken(file)
-            return .token(file: file)
+        case .token(let source):
+            let token = SharedToken(source, store)
+            _ = try token.read()
+            return .token(token)
         }
-    }
-
-    // The file is read again for each login, so a new token works without a restart.
-    static func readToken(_ file: String) throws -> Secret {
-        let text = try context("GitHub token") {
-            try SecureFile.read(file, .ownerOnly, limit: 4096)
-        }
-        return try context(file) { try parseToken(text) }
     }
 
     static func parseToken(_ text: String) throws -> Secret {
@@ -37,51 +31,32 @@ enum Credentials: Sendable {
     }
 }
 
-public struct NewCredentials: Equatable, Sendable {
-    public var token = ""
-    public var key: String?
-    public var tokens: [String: String] = [:]
+/// The logins of all repositories can start together. They share one read, because macOS can show
+/// a dialog for each access to the keychain. A new token still works without a restart.
+final class SharedToken: Sendable {
+    private static let lifetime = Duration.seconds(30)
 
-    public init() {}
+    private let source: SecretSource
+    private let store: any SecretStore
+    private let time: any TimeSource
+    private let last = Mutex<(token: Secret, until: Duration)?>(nil)
 
-    private static func tokens(in directory: String) -> String { "\(directory)/tokens" }
-
-    /// Writes nothing if one of the values is not valid.
-    public func save(_ config: Config, to path: String) throws {
-        let directory = (path as NSString).deletingLastPathComponent
-        var config = config
-        var files: [(path: String, text: String)] = []
-        if !token.isEmpty {
-            let file = "\(directory)/token"
-            files.append((file, try Credentials.parseToken(token).reveal() + "\n"))
-            config.github.tokenFile = file
-        }
-        for (name, token) in tokens where !token.isEmpty {
-            let file = "\(Self.tokens(in: directory))/\(name.lowercased())"
-            try context(name) {
-                files.append((file, try Credentials.parseToken(token).reveal() + "\n"))
-            }
-            config.github.setOwnTokenFile(file, for: name)
-        }
-        if let key {
-            _ = try RSAKey(pem: key)
-            let file = "\(directory)/app.pem"
-            files.append((file, key))
-            config.github.privateKeyFile = file
-        }
-        config = config.normalized()
-        try config.validate()
-        for file in files { try SecureFile.replace(file.path, file.text) }
-        try config.save(path)
+    init(
+        _ source: SecretSource, _ store: any SecretStore, time: any TimeSource = SystemTime()
+    ) {
+        self.source = source
+        self.store = store
+        self.time = time
     }
 
-    /// Call this only while no engine runs, it reads a token again for each login.
-    public static func removeUnusedTokens(_ config: Config, in directory: String) {
-        let root = tokens(in: directory)
-        let used = Set(config.github.tokenFiles.values)
-        let names = (try? FileManager.default.subpathsOfDirectory(atPath: root)) ?? []
-        for name in names where name.split(separator: "/").count == 2 {
-            if !used.contains("\(root)/\(name)") { unlink("\(root)/\(name)") }
+    func read() throws -> Secret {
+        try last.withLock { last in
+            if let last, time.now() < last.until { return last.token }
+            let token = try context("GitHub token") {
+                try Credentials.parseToken(try source.read(store.read))
+            }
+            last = (token, time.now() + Self.lifetime)
+            return token
         }
     }
 }

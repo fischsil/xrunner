@@ -59,6 +59,20 @@ let withLinux = example.replacingOccurrences(
     #expect(try Config.parse(example).repositories.map(\.name) == ["your-org"])
 }
 
+@Test func macOSCanBeOff() throws {
+    var config = try Config.parse(example)
+    config.vm.enabled = false
+    #expect(message { try config.validate() }.contains("vm.enabled"))
+    config.linux = Config.Linux()
+    config.linux?.name = config.runner.name
+    try config.validate()
+    #expect(config.pools.map(\.guest) == [.linux])
+    #expect(config.repositories.map(\.name) == ["your-org"])
+    var both = config
+    both.vm.enabled = true
+    #expect(both.needsNewImage(after: config) && !config.needsNewImage(after: both))
+}
+
 @Test func rejectsAnInvalidLinuxSection() throws {
     func problem(_ change: (inout Config.Linux) -> Void) throws -> String {
         var linux = Config.Linux()
@@ -100,6 +114,7 @@ let withLinux = example.replacingOccurrences(
     config.stateDirectory = "/s"
     config.vm.max = 2
     config.vm.warm = 1
+    config.vm.enabled = false
     config.vm.idleTimeoutMinutes = 7
     config.vm.bakeScripts = "/bake"
     var linux = Config.Linux()
@@ -112,6 +127,9 @@ let withLinux = example.replacingOccurrences(
     linux.max = 5
     linux.warm = 1
     config.linux = linux
+    var registry = Config.Registry()
+    registry.username = "me"
+    config.registries = ["ghcr.io": registry]
     config.network = .init()
     config.network.allow = ["10.1.0.0/16"]
     config.network.blockInternet = true
@@ -201,8 +219,8 @@ private func withTokens(_ names: String...) throws -> Config {
     var config = try withTokens("You/two")
     try config.validate()
     let targets = try config.github.targets()
-    #expect(try config.github.auth(for: targets[0]) == .token(file: "/shared"))
-    #expect(try config.github.auth(for: targets[1]) == .token(file: "/You/two"))
+    #expect(try config.github.auth(for: targets[0]) == .token(.file("/shared")))
+    #expect(try config.github.auth(for: targets[1]) == .token(.file("/You/two")))
     let directory = try TemporaryDirectory()
     try config.save(directory.file("config.json"))
     #expect(try Config.load(directory.file("config.json")) == config)
@@ -220,31 +238,6 @@ private func withTokens(_ names: String...) throws -> Config {
     config = try several("me/one", "me/two")
     config.github.tokenFiles["me/two"] = "/t"
     #expect(message { try config.validate() }.contains("either"))
-}
-
-@Test func savesAllTokensOrNone() throws {
-    let directory = try TemporaryDirectory()
-    let path = directory.file("config.json")
-    var new = NewCredentials()
-    new.token = "github_pat_shared"
-    new.tokens = ["You/two": "wrong"]
-    let config = try withTokens()
-    #expect(message { try new.save(config, to: path) }.contains("You/two"))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
-
-    new.tokens = ["You/two": " github_pat_own "]
-    try new.save(config, to: path)
-    var saved = try Config.load(path)
-    let file = try #require(try saved.github.ownTokenFile(for: saved.github.targets()[1]))
-    #expect(try Credentials.readToken(file).reveal() == "github_pat_own")
-    #expect(try directory.read("token") == "github_pat_shared\n")
-
-    NewCredentials.removeUnusedTokens(saved, in: directory.path)
-    #expect(FileManager.default.fileExists(atPath: file))
-    saved.github.tokenFiles = [:]
-    NewCredentials.removeUnusedTokens(saved, in: directory.path)
-    #expect(!FileManager.default.fileExists(atPath: file))
-    #expect(try directory.read("token") == "github_pat_shared\n")
 }
 
 @Test(arguments: [
@@ -275,7 +268,7 @@ func readsATypedRepository(text: String, url: String) throws {
     config.github.privateKeyFile = nil
     config.github.tokenFile = "/t"
     try config.validate()
-    #expect(try config.github.auth(for: config.github.targets()[0]) == .token(file: "/t"))
+    #expect(try config.github.auth(for: config.github.targets()[0]) == .token(.file("/t")))
     config.github.tokenFile = "relative"
     #expect(throws: Failure.self) { try config.validate() }
 }

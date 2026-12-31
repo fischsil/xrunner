@@ -36,7 +36,12 @@ struct TartRig {
         tools.tart = directory.file("tart")
         tools.softnet = directory.file("softnet")
         tart = try Tart(
-            tools: tools, home: directory.path, network: .init(), showWindow: showWindow)
+            tools: tools, home: directory.path, network: .init(), showWindow: showWindow,
+            login: {
+                imageHost($0).map {
+                    RegistryLogin(host: $0, username: "me", token: Secret("pw"))
+                }
+            })
     }
 
     func engineConfig() throws -> Config {
@@ -97,6 +102,20 @@ func failure(_ body: () async throws -> some Any) async -> String {
         }
         #expect(run.contains("--net-softnet-block=in 0.0.0.0/0,out @host"))
         #expect(!run.contains("--dir"))
+    }
+
+    @Test func givesTheRegistryLoginOnlyToTheDownload() async throws {
+        let rig = try TartRig()
+        try await rig.tart.clone("ghcr.io/me/vm", to: "a")
+        let env = try rig.directory.read("env")
+        #expect(env.contains("TART_REGISTRY_HOSTNAME=ghcr.io\n"))
+        #expect(env.contains("TART_REGISTRY_USERNAME=me\n"))
+        #expect(env.contains("TART_REGISTRY_PASSWORD=pw\n"))
+        #expect(try !rig.directory.read("argv").contains("pw"))
+        try await rig.tart.clone("a", to: "b")
+        #expect(try !rig.directory.read("env").contains("TART_REGISTRY"))
+        _ = try await rig.tart.execute("b", "true", [], .none)
+        #expect(try !rig.directory.read("env").contains("TART_REGISTRY"))
     }
 
     @Test func changesTheDiskOnlyWhenItIsSet() async throws {

@@ -9,23 +9,50 @@ private let registryTimeout = Duration.seconds(30)
 
 extension Config {
     /// Replaces an image name such as `ghcr.io/you/image:latest` with its current digest.
-    public func pinningImages() async throws -> Self {
+    func pinningImages(_ pin: (String) async throws -> String) async throws -> Self {
         var next = self
         next.vm.baseImage = try await context("vm.base_image") {
-            try await pinnedImage(vm.baseImage)
+            try await pin(vm.baseImage)
         }
         if let linux {
             next.linux?.baseImage = try await context("linux.base_image") {
-                try await pinnedImage(linux.baseImage)
+                try await pin(linux.baseImage)
             }
         }
         return next
     }
+
+    func registryLogin(for image: String, _ keychain: (String) throws -> String) throws
+        -> RegistryLogin?
+    {
+        guard let host = imageHost(image), let registry = registries[host] else { return nil }
+        let source = SecretSource(registry.tokenFile, Self.registryName(host))
+        let text = try source.read(keychain).trimmingCharacters(in: .whitespacesAndNewlines)
+        return RegistryLogin(host: host, username: registry.username, token: Secret(text))
+    }
 }
 
-func pinnedImage(_ text: String, registry: String? = nil, http: HTTP = HTTP()) async throws
-    -> String
-{
+struct RegistryLogin: Sendable {
+    let host: String
+    let username: String
+    let token: Secret
+
+    var header: String {
+        "Basic " + Data("\(username):\(token.reveal())".utf8).base64EncodedString()
+    }
+}
+
+public func imageHost(_ image: String) -> String? {
+    let parts = image.trimmingCharacters(in: .whitespaces).split(
+        separator: "/", omittingEmptySubsequences: false)
+    guard parts.count > 1, let host = parts.first, host.contains(".") else { return nil }
+    return String(host)
+}
+
+func pinnedImage(
+    _ text: String, login: () throws -> RegistryLogin? = { nil }, registry: String? = nil,
+    http: HTTP = HTTP()
+) async throws -> String {
     let text = text.trimmingCharacters(in: .whitespaces)
     if text.contains("@") { return text }
     let match = try text.wholeMatch(
@@ -37,14 +64,18 @@ func pinnedImage(_ text: String, registry: String? = nil, http: HTTP = HTTP()) a
     var request = URLRequest(url: try URL(string: address).orThrow("invalid image name"))
     request.setValue(manifestTypes, forHTTPHeaderField: "Accept")
     var reply = try await http.send(request, timeout: registryTimeout)
+    let login = reply.status == 401 ? try login() : nil
     if reply.status == 401, let challenge = reply.challenge,
-        let token = try await anonymousToken(challenge, http)
+        let header = try await answer(to: challenge, login, http)
     {
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(header, forHTTPHeaderField: "Authorization")
         reply = try await http.send(request, timeout: registryTimeout)
     }
     if [401, 403, 404].contains(reply.status) {
-        throw Failure("\(text) does not exist, or it is private")
+        throw Failure(
+            login == nil
+                ? "\(text) does not exist, or it is private"
+                : "\(text) does not exist, or the login cannot read it")
     }
     try require(reply.status == 200, "\(host) answered \(reply.status)")
     try require(isTartImage(reply.body), "\(text) is not a Tart VM image")
@@ -60,7 +91,9 @@ private func isTartImage(_ manifest: Data) -> Bool {
     return layers.contains { $0.mediaType.contains(".tart.disk.") }
 }
 
-private func anonymousToken(_ challenge: String, _ http: HTTP) async throws -> String? {
+private func answer(to challenge: String, _ login: RegistryLogin?, _ http: HTTP) async throws
+    -> String?
+{
     struct Answer: Decodable {
         let token: String?
         let accessToken: String?
@@ -70,6 +103,7 @@ private func anonymousToken(_ challenge: String, _ http: HTTP) async throws -> S
             case accessToken = "access_token"
         }
     }
+    if challenge.lowercased().hasPrefix("basic") { return login?.header }
     guard challenge.lowercased().hasPrefix("bearer ") else { return nil }
     var values: [String: String] = [:]
     for match in challenge.matches(of: /([a-z]+)="([^"]*)"/) {
@@ -81,7 +115,9 @@ private func anonymousToken(_ challenge: String, _ http: HTTP) async throws -> S
         values[key].map { URLQueryItem(name: key, value: $0) }
     }
     guard let url = url.url else { return nil }
-    let reply = try await http.send(URLRequest(url: url), timeout: registryTimeout)
+    var request = URLRequest(url: url)
+    request.setValue(login?.header, forHTTPHeaderField: "Authorization")
+    let reply = try await http.send(request, timeout: registryTimeout)
     let answer = try? JSONDecoder().decode(Answer.self, from: reply.body)
-    return answer?.token ?? answer?.accessToken
+    return (answer?.token ?? answer?.accessToken).map { "Bearer \($0)" }
 }

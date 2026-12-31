@@ -40,6 +40,8 @@ struct SettingsView: View {
                 Button("Revert") { model.revert() }
                 Button("Save", action: save)
                     .buttonStyle(.borderedProminent).keyboardShortcut("s")
+            } else if model.hasSecretFiles {
+                Button("Move to Keychain", action: save)
             } else if model.needsRestart {
                 Button("Restart Now") {
                     if confirmStop(model) { model.restart() }
@@ -68,6 +70,9 @@ struct SettingsView: View {
                     : "Unsaved changes"
             )
             .foregroundStyle(.secondary)
+        } else if model.hasSecretFiles {
+            Text("Your GitHub login is in a file. The keychain is safer.")
+                .foregroundStyle(.secondary)
         } else if model.needsRestart {
             Text("Saved. Restart xrunner to use the new settings.").foregroundStyle(.secondary)
         } else if model.isConfigured {
@@ -87,21 +92,36 @@ struct SettingsView: View {
 }
 
 private struct MacSettings: View {
+    @Environment(AppModel.self) private var model
     @Binding var draft: SettingsDraft
     @State private var isChoosingXcode = false
 
     var body: some View {
-        JobsSection(
-            label: $draft.config.runner.name, max: $draft.config.vm.max,
-            warm: $draft.config.vm.warm, limit: Config.maxMacVMs,
-            canWait: draft.repositories.count <= 1,
-            note: "macOS permits at most \(Config.maxMacVMs) macOS VMs.")
-        SizeSection(
-            cpus: $draft.config.vm.cpus, memoryMB: $draft.config.vm.memoryMB, minMemoryMB: 4096)
-        ImageSection(
-            image: $draft.config.vm.baseImage, standard: Config().vm.baseImage,
-            needs: "a macOS image")
-        xcode
+        Section {
+            Toggle("Run macOS jobs", isOn: $draft.config.vm.enabled)
+        } footer: {
+            if draft.config.vm.enabled {
+                Text("Each job gets a macOS VM. The first start downloads about 25 GB.")
+            } else if model.isConfigured, model.config.vm.enabled {
+                Text(
+                    "The next start deletes the macOS image. To use it again, xrunner must download about 25 GB."
+                )
+                Text(leftLabel(model.config.runner.name))
+            }
+        }
+        if draft.config.vm.enabled {
+            JobsSection(
+                label: $draft.config.runner.name, max: $draft.config.vm.max,
+                warm: $draft.config.vm.warm, limit: Config.maxMacVMs,
+                canWait: draft.repositories.count <= 1,
+                note: "macOS permits at most \(Config.maxMacVMs) macOS VMs.")
+            SizeSection(
+                cpus: $draft.config.vm.cpus, memoryMB: $draft.config.vm.memoryMB, minMemoryMB: 4096)
+            ImageSection(
+                draft: $draft, image: $draft.config.vm.baseImage, standard: Config().vm.baseImage,
+                needs: "a macOS image")
+            xcode
+        }
     }
 
     private var xcode: some View {
@@ -144,9 +164,7 @@ private struct LinuxSettings: View {
             Toggle("Run Linux jobs", isOn: isOn)
         } footer: {
             if draft.config.linux == nil, let saved = model.config.linux {
-                Text(
-                    "The label \(saved.name) stays on GitHub, and its jobs wait without a runner. To delete it, run `xrunner unregister` before you save."
-                )
+                Text(leftLabel(saved.name))
             } else {
                 Text(
                     "Each job gets an Ubuntu VM (arm64) with Docker. The first start downloads about 3 GB."
@@ -162,7 +180,7 @@ private struct LinuxSettings: View {
                 cpus: linux.cpus, memoryMB: linux.memoryMB, minMemoryMB: 2048,
                 diskGB: linux.diskGB)
             ImageSection(
-                image: linux.baseImage, standard: Config.Linux().baseImage,
+                draft: $draft, image: linux.baseImage, standard: Config.Linux().baseImage,
                 needs: "an Ubuntu or Debian image")
         }
     }
@@ -174,6 +192,10 @@ private struct LinuxSettings: View {
             draft.config.linux = $0 ? model.config.linux ?? Config.Linux() : nil
         }
     }
+}
+
+private func leftLabel(_ name: String) -> LocalizedStringKey {
+    "The label \(name) stays on GitHub, and its jobs wait without a runner. To delete it, run `xrunner unregister` before you save."
 }
 
 private struct JobsSection: View {
@@ -240,6 +262,8 @@ private struct SizeSection: View {
 }
 
 private struct ImageSection: View {
+    @Environment(AppModel.self) private var model
+    @Binding var draft: SettingsDraft
     @Binding var image: String
     let standard: String
     let needs: String
@@ -247,13 +271,38 @@ private struct ImageSection: View {
     var body: some View {
         Section {
             TextField("Base image", text: $image, prompt: hint("ghcr.io/you/image:latest"))
-            if image != standard { Button("Use the Default Image") { image = standard } }
+            if image != standard {
+                if let host = imageHost(image) { login(host) }
+                Button("Use the Default Image") { image = standard }
+            }
         } header: {
             Text("Image")
         } footer: {
             Text(
                 "Enter \(needs) for Tart, for example ghcr.io/you/image:latest. Save pins its current version. To update, enter the name again."
             )
+        }
+    }
+
+    @ViewBuilder private func login(_ host: String) -> some View {
+        Toggle("Private image", isOn: isPrivate(host))
+        if let registry = unwrapped($draft.config.registries[host]) {
+            TextField("User name for \(host)", text: registry.username)
+            SecureField(
+                "Token for \(host)", text: optional($draft.registryTokens[host]),
+                prompt: hint(
+                    model.config.registries[host] == nil
+                        ? "Token that can read packages" : "Saved, paste to replace"))
+        }
+    }
+
+    private func isPrivate(_ host: String) -> Binding<Bool> {
+        Binding {
+            draft.config.registries[host] != nil
+        } set: {
+            draft.config.registries[host] =
+                $0 ? model.config.registries[host] ?? Config.Registry() : nil
+            draft.registryTokens[host] = nil
         }
     }
 }

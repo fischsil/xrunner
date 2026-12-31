@@ -30,13 +30,13 @@ extension Config {
                 cpus: $0.cpus, memoryMB: $0.memoryMB, diskGB: $0.diskGB, max: $0.max,
                 warm: $0.warm)
         }
-        return [mac] + (linux.map { [$0] } ?? [])
+        return [vm.enabled ? mac : nil, linux].compactMap(\.self)
     }
 
     public var labels: [String] { pools.map(\.label) }
 
     func title(_ target: Target, _ pool: Pool) -> String {
-        linux == nil ? target.name : "\(target.name) (\(pool.label))"
+        pools.count == 1 ? target.name : "\(target.name) (\(pool.label))"
     }
 
     public var repositories: [Snapshot.Repository] {

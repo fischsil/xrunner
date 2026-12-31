@@ -21,6 +21,7 @@ struct SettingsDraft: Equatable {
     var repositories: [Repository]
     var typedRepository = ""
     var token = ""
+    var registryTokens: [String: String] = [:]
     var key: String?
     var allowed: String
     var networks: String
@@ -60,7 +61,7 @@ struct SettingsDraft: Equatable {
         typedRepository = ""
     }
 
-    func merged() throws -> (config: Config, credentials: NewCredentials) {
+    func merged() throws -> SaveRequest {
         var draft = self
         if !typedRepository.trimmingCharacters(in: .whitespaces).isEmpty {
             try draft.addTypedRepository()
@@ -68,9 +69,10 @@ struct SettingsDraft: Equatable {
         return try draft.result()
     }
 
-    private func result() throws -> (config: Config, credentials: NewCredentials) {
+    private func result() throws -> SaveRequest {
         var next = config
-        var new = NewCredentials()
+        var new = SaveRequest.Secrets()
+        new.registryTokens = registryTokens
         next.github.urls = repositories.map(\.target.url)
         next.github.allowedRepositories = list(allowed)
         next.network.allow = list(networks)
@@ -96,7 +98,7 @@ struct SettingsDraft: Equatable {
             next.github.tokenFiles = [:]
             new.key = key
         }
-        return (next, new)
+        return SaveRequest(next, new)
     }
 
     private func list(_ text: String) -> [String] {
@@ -120,7 +122,9 @@ enum SettingsPane: String, CaseIterable {
         ]
         if advanced.contains(where: problem.hasPrefix) {
             self = .advanced
-        } else if problem.hasPrefix("vm.") || problem.hasPrefix("runner.") {
+        } else if problem.hasPrefix("vm.")
+            || problem.hasPrefix("runner.")
+        {
             self = .mac
         } else if problem.hasPrefix("linux.") {
             self = .linux

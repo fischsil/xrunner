@@ -52,7 +52,6 @@ final class AppModel {
         loadConfig()
     }
 
-    var directory: String { (configPath as NSString).deletingLastPathComponent }
     var jobs: [Snapshot.Job] { snapshot.vms.filter { $0.phase == .busy }.compactMap(\.job) }
     var isBusy: Bool { snapshot.vms.contains { $0.phase == .busy } }
 
@@ -86,20 +85,35 @@ final class AppModel {
     var hasChanges: Bool { draft != SettingsDraft(config) }
     var needsRestart: Bool { activity == .running && startedConfig != config }
 
+    var hasSecretFiles: Bool { config.hasSecretFiles(for: configPath) }
+
     func revert() { draft = SettingsDraft(config) }
 
     func save() async throws {
         isSaving = true
         defer { isSaving = false }
-        let (next, credentials) = try draft.merged()
-        try credentials.save(try await next.pinningImages(), to: configPath)
+        try await send(JSONEncoder().encode(draft.merged()))
         loadConfig()
-        removeUnusedTokens()
     }
 
-    private func removeUnusedTokens() {
-        guard isConfigured, activity == .none else { return }
-        NewCredentials.removeUnusedTokens(config, in: directory)
+    private func send(_ request: Data) async throws {
+        let child = try spawn(.save)
+        if let stdin = child.stdin {
+            Task.detached {
+                _ = writeAll(stdin, Array(request))
+                close(stdin)
+            }
+        }
+        if let stdout = child.stdout { close(stdout) }
+        var problem: String?
+        if let stderr = child.stderr {
+            for await line in lines(of: stderr) {
+                collectError(line, into: &problem)
+            }
+        }
+        if let exit = await child.wait() {
+            throw Failure(problem ?? "cannot save the settings: \(exit)")
+        }
     }
 
     func restart() {
@@ -107,9 +121,8 @@ final class AppModel {
     }
 
     func start() {
-        guard activity == .none else { return }
+        guard activity == .none, !isSaving else { return }
         snapshot = Snapshot()
-        removeUnusedTokens()
         startedConfig = config
         launch(.run, ["--events"], as: .running)
     }
@@ -133,15 +146,18 @@ final class AppModel {
 
     func clearLog() { log = [] }
 
+    private func spawn(_ action: Action, _ options: [String] = []) throws -> Child {
+        try Child(
+            enginePath, ["--config", configPath, action.rawValue] + options,
+            environment: hostEnvironment(), stdin: .pipe)
+    }
+
     private func launch(_ action: Action, _ options: [String] = [], as next: Activity) {
         lastError = nil
         problem = nil
         checkResult = nil
         do {
-            let child = try Child(
-                enginePath, ["--config", configPath, action.rawValue] + options,
-                environment: hostEnvironment(),
-                stdin: .pipe)
+            let child = try spawn(action, options)
             self.child = child
             activity = next
             token = ProcessInfo.processInfo.beginActivity(
@@ -199,13 +215,17 @@ final class AppModel {
     }
 
     private func append(_ line: String) {
-        if line.hasPrefix(Log.errorPrefix) {
-            lastError = String(line.dropFirst(Log.errorPrefix.count))
-        } else if let start = lastError {
-            lastError = "\(start)\n\(line)"
-        }
+        collectError(line, into: &lastError)
         lastLogID += 1
         log.append(LogLine(id: lastLogID, text: line))
         if log.count > Self.maxLogLines { log.removeFirst(log.count - Self.maxLogLines) }
+    }
+}
+
+private func collectError(_ line: String, into error: inout String?) {
+    if line.hasPrefix(Log.errorPrefix) {
+        error = String(line.dropFirst(Log.errorPrefix.count))
+    } else {
+        error = error.map { "\($0)\n\(line)" }
     }
 }

@@ -42,7 +42,9 @@ import Testing
         }
 
         let stop = Latch()
-        let engine = Engine(config, monitor: monitor, stop: stop) { _ in [github.github] }
+        let engine = Engine(config, monitor: monitor, stop: stop, store: MemoryStore()) { _ in
+            [github.github]
+        }
         let run = Task { try await engine.prepared(.run) }
         try await eventually("job done") {
             monitor.snapshot.historyRevision == 2 && monitor.snapshot.vms.isEmpty
@@ -83,7 +85,9 @@ import Testing
 
         let monitor = Monitor()
         let stop = Latch()
-        let engine = Engine(try tart.engineConfig(), monitor: monitor, stop: stop) { _ in
+        let engine = Engine(
+            try tart.engineConfig(), monitor: monitor, stop: stop, store: MemoryStore()
+        ) { _ in
             [good.github, bad.github]
         }
         let run = Task { try await engine.prepared(.run) }
@@ -116,7 +120,9 @@ import Testing
         }
         let monitor = Monitor()
         let stop = Latch()
-        let engine = Engine(config, monitor: monitor, stop: stop) { _ in rigs.map(\.github) }
+        let engine = Engine(config, monitor: monitor, stop: stop, store: MemoryStore()) { _ in
+            rigs.map(\.github)
+        }
         let run = Task { try await engine.prepared(.run) }
         try await eventually("each guest gets a VM") {
             rigs.allSatisfy { $0.requests("POST", "\(sets)/9/generatejitconfig").count > 0 }
@@ -140,7 +146,9 @@ import Testing
         let tart = try TartRig()
         let rigs = try [GitHubRig(), GitHubRig()]
         for rig in rigs { rig.server.on("GET", sets, .status(403)) }
-        let engine = Engine(try tart.engineConfig(), monitor: Monitor(), stop: Latch()) { _ in
+        let engine = Engine(
+            try tart.engineConfig(), monitor: Monitor(), stop: Latch(), store: MemoryStore()
+        ) { _ in
             rigs.map(\.github)
         }
         let text = await failure { try await engine.prepared(.check) }
@@ -153,7 +161,8 @@ import Testing
         try SecureFile.privateDirectory(tart.directory.file("state/tart"))
         try tart.directory.write("state/tart/slow", "")
         let monitor = Monitor()
-        let engine = Engine(config, monitor: monitor, stop: Latch())
+        let engine = Engine(config, monitor: monitor, stop: Latch(), store: MemoryStore()) { _ in []
+        }
         let run = Task { try await engine.prepared(.bake) }
         try await eventually { monitor.snapshot.download?.percent == 42 }
         #expect(monitor.snapshot.stage == .preparing)
@@ -169,7 +178,8 @@ import Testing
         try SecureFile.privateDirectory(tart.directory.file("state/tart"))
         try tart.directory.write("state/tart/hang", "")
         let stop = Latch()
-        let engine = Engine(config, monitor: Monitor(), stop: stop)
+        let engine = Engine(config, monitor: Monitor(), stop: stop, store: MemoryStore()) { _ in []
+        }
         let run = Task { try await engine.prepared(.run) }
         try await eventually { (try? tart.directory.read("state/tart/hung")) != nil }
         stop.fire()

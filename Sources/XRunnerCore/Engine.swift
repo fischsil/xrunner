@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Action: String, Sendable {
-    case check, bake, verify, run, unregister
+    case check, bake, verify, run, unregister, save
 }
 
 private struct Listener: Sendable {
@@ -18,26 +18,34 @@ public struct Engine: Sendable {
     let config: Config
     let monitor: Monitor
     let stop: Latch
+    let path: String?
+    let store: any SecretStore
     let connect: @Sendable (Config) throws -> [GitHub]
 
-    public init(_ config: Config, monitor: Monitor, stop: Latch) {
-        self.init(config, monitor: monitor, stop: stop) { try GitHub.all($0) }
+    public init(_ config: Config, path: String, monitor: Monitor, stop: Latch) {
+        let store = Keychain(configPath: path)
+        self.init(config, path: path, monitor: monitor, stop: stop, store: store) {
+            try GitHub.all($0, store)
+        }
     }
 
     init(
-        _ config: Config, monitor: Monitor, stop: Latch,
+        _ config: Config, path: String? = nil, monitor: Monitor, stop: Latch,
+        store: any SecretStore,
         connect: @escaping @Sendable (Config) throws -> [GitHub]
     ) {
         self.config = config
         self.monitor = monitor
         self.stop = stop
+        self.path = path
+        self.store = store
         self.connect = connect
     }
 
     /// `ready` runs before the first VM can exist. After it, a signal must fire `stop`.
     public func execute(_ action: Action, ready: () -> Void) async throws {
         if action == .unregister {
-            return try await each(connect(config)) { try await $0.unregister() }
+            return try await each(logIn()) { try await $0.unregister() }
         }
         try await Doctor.check(config)
         try await prepared(action, ready: ready)
@@ -48,20 +56,19 @@ public struct Engine: Sendable {
         let (home, cache, logs) = ("\(state)/tart", "\(state)/cache", JobLog.directory(in: state))
         for directory in [state, home, cache, logs] { try SecureFile.privateDirectory(directory) }
         if action == .check {
-            try await each(connect(config)) { try await $0.check() }
+            try await each(logIn()) { try await $0.check() }
             return say("ok")
         }
 
         let lock = try lock(state)
         defer { close(lock) }
         ready()
+        if action == .run, let path { removeUnusedSecrets(config, path, store) }
         let tart = try Tart(
             tools: config.tools, home: home, network: config.network,
-            showWindow: config.vm.showWindow
-        ) {
-            [monitor] download in
-            monitor.update { $0.download = download }
-        }
+            showWindow: config.vm.showWindow,
+            login: { [config, store] in try config.registryLogin(for: $0, store.read) },
+            onDownload: { [monitor] download in monitor.update { $0.download = download } })
         defer { tart.killAll() }
         try await tart.destroyLeftovers(Self.ephemeral)
 
@@ -78,9 +85,14 @@ public struct Engine: Sendable {
         if let failure { throw failure }
     }
 
+    private func logIn() async throws -> [GitHub] {
+        try await onThread { [connect, config] in try connect(config) }
+    }
+
     private func work(_ action: Action, _ tart: Tart, _ cache: String)
         async throws
     {
+        let githubs = action == .run ? try await logIn() : []
         let specs = try config.pools.map { try ImageSpec(config, $0) }
         guard
             let images = try await untilStopped({ [config] in
@@ -99,7 +111,7 @@ public struct Engine: Sendable {
             if action == .run { return }
             throw Failure("interrupted")
         }
-        if action == .run { return try await serve(tart, images) }
+        if action == .run { return try await serve(tart, images, githubs) }
         for image in images { say("\(image) is ready") }
     }
 
@@ -112,9 +124,8 @@ public struct Engine: Sendable {
         }
     }
 
-    private func serve(_ tart: Tart, _ images: [String]) async throws {
+    private func serve(_ tart: Tart, _ images: [String], _ githubs: [GitHub]) async throws {
         monitor.enter(.connecting)
-        let githubs = try connect(config)
         monitor.update {
             $0.repositories = githubs.map { Snapshot.Repository($0.title, $0.target, .connecting) }
         }
@@ -255,7 +266,7 @@ private func hostName() -> String {
     return name.isEmpty ? "xrunner" : name
 }
 
-private func lock(_ state: String) throws -> Int32 {
+func lock(_ state: String) throws -> Int32 {
     let file = try SecureFile.createPrivate("\(state)/lock")
     guard flock(file, LOCK_EX | LOCK_NB) == 0 else {
         defer { close(file) }
