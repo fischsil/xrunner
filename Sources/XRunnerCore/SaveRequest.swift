@@ -61,7 +61,7 @@ public struct SaveRequest: Codable, Sendable {
         guard (try? SecureFile.privateDirectory(config.stateRoot)) != nil,
             let lock = try? lock(config.stateRoot)
         else { return }
-        defer { close(lock) }
+        defer { unlock(lock) }
         removeUnusedSecrets(config, path, store)
     }
 

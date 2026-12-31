@@ -61,7 +61,7 @@ public struct Engine: Sendable {
         }
 
         let lock = try lock(state)
-        defer { close(lock) }
+        defer { unlock(lock) }
         ready()
         if action == .run, let path { removeUnusedSecrets(config, path, store) }
         let tart = try Tart(
@@ -274,4 +274,11 @@ func lock(_ state: String) throws -> Int32 {
             ? Failure("another xrunner uses \(state)") : systemError("lock \(state)")
     }
     return file
+}
+
+/// A child process that starts at this moment has a copy of the file, and `close` alone would
+/// leave the lock with it.
+func unlock(_ lock: Int32) {
+    flock(lock, LOCK_UN)
+    close(lock)
 }
