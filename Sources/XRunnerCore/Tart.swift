@@ -46,12 +46,15 @@ final class Tart: VMs {
     private let network: Config.Network
     private let showWindow: Bool
     private let running = Mutex<[String: Running]>([:])
+    private let login: @Sendable (String) throws -> RegistryLogin?
     private let onDownload: @Sendable (Snapshot.Download?) -> Void
 
     init(
         tools: Config.Tools, home: String, network: Config.Network, showWindow: Bool = false,
+        login: @escaping @Sendable (String) throws -> RegistryLogin? = { _ in nil },
         onDownload: @escaping @Sendable (Snapshot.Download?) -> Void = { _ in }
     ) throws {
+        self.login = login
         self.onDownload = onDownload
         self.showWindow = showWindow
         let softnet = try realPath(tools.softnet, "softnet")
@@ -67,9 +70,11 @@ final class Tart: VMs {
     }
 
     private func spawn(
-        _ arguments: [String], stdin: Child.Stream = .null, output: Child.Stream = .pipe
+        _ arguments: [String], extra: [String: String] = [:], stdin: Child.Stream = .null,
+        output: Child.Stream = .pipe
     ) throws -> Child {
-        try Child(binary, arguments, environment: environment, stdin: stdin, output: output)
+        let environment = environment.merging(extra) { $1 }
+        return try Child(binary, arguments, environment: environment, stdin: stdin, output: output)
     }
 
     @discardableResult
@@ -109,7 +114,14 @@ final class Tart: VMs {
     }
 
     func clone(_ source: String, to name: String) async throws {
-        let child = try spawn(["clone", source, name])
+        let login = try await onThread { [login] in Result { try login(source) } }.get()
+        let extra = login.map {
+            [
+                "TART_REGISTRY_HOSTNAME": $0.host, "TART_REGISTRY_USERNAME": $0.username,
+                "TART_REGISTRY_PASSWORD": $0.token.reveal(),
+            ]
+        }
+        let child = try spawn(["clone", source, name], extra: extra ?? [:])
         let progress = Mutex(DownloadProgress())
         defer { onDownload(nil) }
         _ = try await drive(child, "clone", .none) { [onDownload] line in

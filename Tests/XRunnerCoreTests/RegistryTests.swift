@@ -11,8 +11,9 @@ private let tartManifest = #"{"layers":[{"mediaType":"application/vnd.cirruslabs
 
     init() throws { server = try WebServer() }
 
-    private func pin(_ text: String) async throws -> String {
-        try await pinnedImage(text, registry: server.url, http: HTTP(httpsOnly: false))
+    private func pin(_ text: String, _ login: RegistryLogin? = nil) async throws -> String {
+        try await pinnedImage(
+            text, login: login, registry: server.url, http: HTTP(httpsOnly: false))
     }
 
     @Test func replacesTheTagWithTheDigest() async throws {
@@ -35,12 +36,31 @@ private let tartManifest = #"{"layers":[{"mediaType":"application/vnd.cirruslabs
         #expect(try await pin("ghcr.io/me/vm") == "ghcr.io/me/vm@sha256:\(digest)")
     }
 
+    @Test(arguments: ["Bearer", "Basic"])
+    func logsInForAPrivateImage(scheme: String) async throws {
+        let url = server.url
+        let login = RegistryLogin(host: "ghcr.io", username: "me", token: Secret("pw"))
+        server.on { request in
+            let header = request.headers["authorization"]
+            if request.path == "/token" {
+                return header == login.header ? .json(200, #"{"access_token":"t"}"#) : .status(401)
+            }
+            if header == (scheme == "Basic" ? login.header : "Bearer t") {
+                return .json(200, tartManifest)
+            }
+            return .init(
+                status: 401, headers: ["WWW-Authenticate": #"\#(scheme) realm="\#(url)/token""#])
+        }
+        #expect(try await pin("ghcr.io/me/vm", login).hasPrefix("ghcr.io/me/vm@sha256:"))
+        #expect(await failure { try await pin("ghcr.io/me/vm") }.contains("it is private"))
+    }
+
     @Test func keepsAPinnedImageWithoutARequest() async throws {
         let pinned = Config.Linux().baseImage
         #expect(try await pin(pinned) == pinned)
         #expect(server.requests.isEmpty)
         let config = try Config.parse(withLinux)
-        #expect(try await config.pinningImages() == config)
+        #expect(try await config.pinningImages { try await pin($0) } == config)
     }
 
     @Test func refusesOtherImages() async throws {

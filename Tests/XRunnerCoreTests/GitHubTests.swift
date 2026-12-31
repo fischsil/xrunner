@@ -46,7 +46,7 @@ struct GitHubRig {
         let config = try Config.parse(text)
         github = try GitHub(
             config, config.github.targets()[0], config.pools[pool],
-            credentials: credentials ?? .token(file: directory.file("token")),
+            credentials: credentials ?? .token(.file(directory.file("token")), MemoryStore()),
             api: url, http: HTTP(httpsOnly: false), retryBase: .milliseconds(1))
     }
 
@@ -341,13 +341,13 @@ struct GitHubRig {
         let file = directory.file("token")
         for bad in ["ghp_classic", "gho_cli", "github_pat_a\ngithub_pat_b", ""] {
             try directory.write("token", bad)
-            let error = message { try Credentials.readToken(file) }
+            let error = message { try Credentials.readToken(.file(file), MemoryStore()) }
             #expect(error.contains("fine-grained") && (bad.isEmpty || !error.contains(bad)))
         }
         try directory.write("token", "github_pat_ok")
-        #expect(try Credentials.readToken(file).reveal() == "github_pat_ok")
+        #expect(try Credentials.readToken(.file(file), MemoryStore()).reveal() == "github_pat_ok")
         try directory.write("token", "github_pat_ok", mode: 0o644)
-        #expect(throws: Failure.self) { try Credentials.readToken(file) }
+        #expect(throws: Failure.self) { try Credentials.readToken(.file(file), MemoryStore()) }
     }
 
     @Test(arguments: [

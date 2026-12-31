@@ -228,10 +228,10 @@ actor GitHub: RunnerAPI {
     private var admin: Admin?
     private var pendingLogin: Login?
 
-    static func all(_ config: Config) throws -> [GitHub] {
+    static func all(_ config: Config, _ store: any SecretStore) throws -> [GitHub] {
         let logins = try config.github.targets().map { target in
             let credentials = try context(target.name) {
-                try Credentials.load(config.github.auth(for: target))
+                try Credentials.load(config.github.auth(for: target), store)
             }
             return (target, credentials)
         }
@@ -293,7 +293,8 @@ actor GitHub: RunnerAPI {
 
     private func login() async throws -> Secret {
         switch credentials {
-        case .token(let file): return try Credentials.readToken(file)
+        case .token(let source, let store):
+            return try await onThread { Result { try Credentials.readToken(source, store) } }.get()
         case .app(let clientID, let installationID, let key):
             let request = try post(
                 "/app/installations/\(installationID)/access_tokens", "Bearer",

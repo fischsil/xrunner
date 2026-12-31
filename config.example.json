@@ -10,6 +10,7 @@
     "private_key_file": "/Users/you/Library/Application Support/xrunner/app.pem",
     // Option B: a fine-grained personal access token in a file with mode 0600.
     // "token_file": "/Users/you/Library/Application Support/xrunner/token",
+    // The app stores secrets in the login keychain, then the value of these settings is "keychain".
     // A repository can have its own token.
     // "token_files": { "you/site": "/Users/you/Library/Application Support/xrunner/tokens/you/site" },
     // Give this group access only to private repositories that you trust.
@@ -41,6 +42,10 @@
   //   "memory_mb": 4096,
   //   "disk_gb": 50,
   //   "max": 2
+  // },
+  // The login for a private base image. The token file must have mode 0600.
+  // "registries": {
+  //   "ghcr.io": { "username": "you", "token_file": "/Users/you/Library/Application Support/xrunner/ghcr" }
   // },
   "network": {
     // Private networks that jobs can reach. The host itself always stays blocked.

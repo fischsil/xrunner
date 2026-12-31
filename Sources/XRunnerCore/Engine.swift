@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Action: String, Sendable {
-    case check, bake, verify, run, unregister
+    case check, bake, verify, run, unregister, save
 }
 
 private struct Listener: Sendable {
@@ -18,19 +18,24 @@ public struct Engine: Sendable {
     let config: Config
     let monitor: Monitor
     let stop: Latch
+    let store: any SecretStore
     let connect: @Sendable (Config) throws -> [GitHub]
 
-    public init(_ config: Config, monitor: Monitor, stop: Latch) {
-        self.init(config, monitor: monitor, stop: stop) { try GitHub.all($0) }
+    public init(_ config: Config, path: String, monitor: Monitor, stop: Latch) {
+        let store = Keychain(configPath: path)
+        self.init(config, monitor: monitor, stop: stop, store: store) {
+            try GitHub.all($0, store)
+        }
     }
 
     init(
-        _ config: Config, monitor: Monitor, stop: Latch,
+        _ config: Config, monitor: Monitor, stop: Latch, store: any SecretStore,
         connect: @escaping @Sendable (Config) throws -> [GitHub]
     ) {
         self.config = config
         self.monitor = monitor
         self.stop = stop
+        self.store = store
         self.connect = connect
     }
 
@@ -57,11 +62,9 @@ public struct Engine: Sendable {
         ready()
         let tart = try Tart(
             tools: config.tools, home: home, network: config.network,
-            showWindow: config.vm.showWindow
-        ) {
-            [monitor] download in
-            monitor.update { $0.download = download }
-        }
+            showWindow: config.vm.showWindow,
+            login: { [config, store] in try config.registryLogin(for: $0, store) },
+            onDownload: { [monitor] download in monitor.update { $0.download = download } })
         defer { tart.killAll() }
         try await tart.destroyLeftovers(Self.ephemeral)
 
@@ -81,6 +84,7 @@ public struct Engine: Sendable {
     private func work(_ action: Action, _ tart: Tart, _ cache: String)
         async throws
     {
+        let githubs = action == .run ? try connect(config) : []
         let specs = try config.pools.map { try ImageSpec(config, $0) }
         guard
             let images = try await untilStopped({ [config] in
@@ -99,7 +103,7 @@ public struct Engine: Sendable {
             if action == .run { return }
             throw Failure("interrupted")
         }
-        if action == .run { return try await serve(tart, images) }
+        if action == .run { return try await serve(tart, images, githubs) }
         for image in images { say("\(image) is ready") }
     }
 
@@ -112,9 +116,8 @@ public struct Engine: Sendable {
         }
     }
 
-    private func serve(_ tart: Tart, _ images: [String]) async throws {
+    private func serve(_ tart: Tart, _ images: [String], _ githubs: [GitHub]) async throws {
         monitor.enter(.connecting)
-        let githubs = try connect(config)
         monitor.update {
             $0.repositories = githubs.map { Snapshot.Repository($0.title, $0.target, .connecting) }
         }
@@ -255,7 +258,7 @@ private func hostName() -> String {
     return name.isEmpty ? "xrunner" : name
 }
 
-private func lock(_ state: String) throws -> Int32 {
+func lock(_ state: String) throws -> Int32 {
     let file = try SecureFile.createPrivate("\(state)/lock")
     guard flock(file, LOCK_EX | LOCK_NB) == 0 else {
         defer { close(file) }

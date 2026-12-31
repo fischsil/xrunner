@@ -86,20 +86,41 @@ final class AppModel {
     var hasChanges: Bool { draft != SettingsDraft(config) }
     var needsRestart: Bool { activity == .running && startedConfig != config }
 
+    var hasSecretFiles: Bool { config.hasSecretFiles(for: configPath) }
+
     func revert() { draft = SettingsDraft(config) }
 
     func save() async throws {
         isSaving = true
         defer { isSaving = false }
-        let (next, credentials) = try draft.merged()
-        try credentials.save(try await next.pinningImages(), to: configPath)
+        try await send(JSONEncoder().encode(draft.merged()))
         loadConfig()
-        removeUnusedTokens()
     }
 
-    private func removeUnusedTokens() {
-        guard isConfigured, activity == .none else { return }
-        NewCredentials.removeUnusedTokens(config, in: directory)
+    private func send(_ request: Data) async throws {
+        let child = try Child(
+            enginePath, ["--config", configPath, Action.save.rawValue],
+            environment: hostEnvironment(), stdin: .pipe)
+        if let stdin = child.stdin {
+            Task.detached {
+                _ = writeAll(stdin, Array(request))
+                close(stdin)
+            }
+        }
+        if let stdout = child.stdout { close(stdout) }
+        var problem: String?
+        if let stderr = child.stderr {
+            for await line in lines(of: stderr) {
+                if line.hasPrefix(Log.errorPrefix) {
+                    problem = String(line.dropFirst(Log.errorPrefix.count))
+                } else {
+                    problem = problem.map { "\($0)\n\(line)" }
+                }
+            }
+        }
+        if let exit = await child.wait() {
+            throw Failure(problem ?? "cannot save the settings: \(exit)")
+        }
     }
 
     func restart() {
@@ -107,9 +128,8 @@ final class AppModel {
     }
 
     func start() {
-        guard activity == .none else { return }
+        guard activity == .none, !isSaving else { return }
         snapshot = Snapshot()
-        removeUnusedTokens()
         startedConfig = config
         launch(.run, ["--events"], as: .running)
     }

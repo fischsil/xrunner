@@ -3,28 +3,25 @@ import Security
 
 enum Credentials: Sendable {
     case app(clientID: String, installationID: Int, key: RSAKey)
-    case token(file: String)
+    case token(SecretSource, any SecretStore)
 
-    static func load(_ auth: Config.Auth) throws -> Self {
+    static func load(_ auth: Config.Auth, _ store: any SecretStore) throws -> Self {
         switch auth {
-        case .app(let clientID, let installationID, let keyFile):
+        case .app(let clientID, let installationID, let source):
             let pem = try context("GitHub App private key") {
-                try SecureFile.read(keyFile, .ownerOnly, limit: 64 << 10)
+                try source.read(store, limit: 64 << 10)
             }
             return .app(
                 clientID: clientID, installationID: installationID, key: try RSAKey(pem: pem))
-        case .token(let file):
-            _ = try readToken(file)
-            return .token(file: file)
+        case .token(let source):
+            _ = try readToken(source, store)
+            return .token(source, store)
         }
     }
 
-    // The file is read again for each login, so a new token works without a restart.
-    static func readToken(_ file: String) throws -> Secret {
-        let text = try context("GitHub token") {
-            try SecureFile.read(file, .ownerOnly, limit: 4096)
-        }
-        return try context(file) { try parseToken(text) }
+    // The token is read again for each login, so a new token works without a restart.
+    static func readToken(_ source: SecretSource, _ store: any SecretStore) throws -> Secret {
+        try context("GitHub token") { try parseToken(try source.read(store)) }
     }
 
     static func parseToken(_ text: String) throws -> Secret {
@@ -34,55 +31,6 @@ enum Credentials: Sendable {
                 && token.utf8.allSatisfy { isAlphanumeric($0) || $0 == 0x5F },
             "a fine-grained GitHub token (github_pat_...) is required")
         return Secret(token)
-    }
-}
-
-public struct NewCredentials: Equatable, Sendable {
-    public var token = ""
-    public var key: String?
-    public var tokens: [String: String] = [:]
-
-    public init() {}
-
-    private static func tokens(in directory: String) -> String { "\(directory)/tokens" }
-
-    /// Writes nothing if one of the values is not valid.
-    public func save(_ config: Config, to path: String) throws {
-        let directory = (path as NSString).deletingLastPathComponent
-        var config = config
-        var files: [(path: String, text: String)] = []
-        if !token.isEmpty {
-            let file = "\(directory)/token"
-            files.append((file, try Credentials.parseToken(token).reveal() + "\n"))
-            config.github.tokenFile = file
-        }
-        for (name, token) in tokens where !token.isEmpty {
-            let file = "\(Self.tokens(in: directory))/\(name.lowercased())"
-            try context(name) {
-                files.append((file, try Credentials.parseToken(token).reveal() + "\n"))
-            }
-            config.github.setOwnTokenFile(file, for: name)
-        }
-        if let key {
-            _ = try RSAKey(pem: key)
-            let file = "\(directory)/app.pem"
-            files.append((file, key))
-            config.github.privateKeyFile = file
-        }
-        config = config.normalized()
-        try config.validate()
-        for file in files { try SecureFile.replace(file.path, file.text) }
-        try config.save(path)
-    }
-
-    /// Call this only while no engine runs, it reads a token again for each login.
-    public static func removeUnusedTokens(_ config: Config, in directory: String) {
-        let root = tokens(in: directory)
-        let used = Set(config.github.tokenFiles.values)
-        let names = (try? FileManager.default.subpathsOfDirectory(atPath: root)) ?? []
-        for name in names where name.split(separator: "/").count == 2 {
-            if !used.contains("\(root)/\(name)") { unlink("\(root)/\(name)") }
-        }
     }
 }
 

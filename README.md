@@ -50,7 +50,7 @@ jobs:
 | A job reads host files | No shared directories, clipboard, audio or USB. Only the image build can read one folder: the packed Xcode, if you use `vm.xcode`. |
 | A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
 | The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
-| The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The key or token file must have mode 0600. |
+| The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The app keeps the key or token in your login keychain. A file must have mode 0600. |
 | An image or a download changes | The base images and the runner archives are pinned by SHA-256. The Docker packages for Linux are not pinned, they come signed from Ubuntu. |
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
 | A guest floods the host log | Output is cleaned and limited, also the job logs. |
@@ -109,8 +109,8 @@ The command line tool is in the app: `/Applications/XRunner.app/Contents/Helpers
 
    A personal account has no runners for all its repositories. List the repositories in `github.urls`,
    or add them in **Settings** in the app. Repositories that share a token must have the same owner.
-3. Open the app, fill in **Settings** and save. The app stores each token or key in a file with
-   mode 0600. **Create…** opens the token form on GitHub with the owner and the permission filled in.
+3. Open the app, fill in **Settings** and save. The app stores each token or key in your
+   login keychain. **Create…** opens the token form on GitHub with the owner and the permission filled in.
 
 You can also write the config by hand. It is JSON, and it can contain comments. A save in the app
 removes the comments.
@@ -132,13 +132,26 @@ Replace all placeholders in `config.json`. Keep the settings of one credential o
 Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
 as the guest user, when it builds the image.
 
+### Keychain
+
+The app stores the GitHub token or key and the registry tokens in your login keychain. The config then has
+`"token_file": "keychain"`.
+
+- If an older version of the app saved a token in a file, select **Move to Keychain** in **Settings**. xrunner deletes
+  the file when no engine uses it.
+- If you build the app yourself without a certificate, macOS asks for permission after each new build. Select
+  **Always Allow**. The app from the release does not ask.
+- The keychain needs a logged-in user. For SSH or a server, write the config by hand and use files with mode 0600.
+
 ### Custom image
 
 You can use your own [Tart](https://tart.run) VM image. Enter its name in **Settings › macOS** or **Settings › Linux**,
 for example `ghcr.io/you/image:latest`. The app finds the current digest and saves it, so the image cannot change
 later. To update it, enter the name again. In the config file, set `base_image` to the name with its digest.
 
-- A Docker image does not work. The image must be public.
+- A Docker image does not work.
+- For a private image, turn on **Private image** and enter your user name and a token. For `ghcr.io`, this is a classic
+  token with only the permission `read:packages`. Only the download gets it, never a VM.
 - It needs the Tart guest agent and a user with `sudo` rights without a password. A Linux image must be
   Ubuntu or Debian for arm64.
 

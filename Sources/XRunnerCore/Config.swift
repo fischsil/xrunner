@@ -5,6 +5,7 @@ public struct Config: Codable, Equatable, Sendable {
     public static let maxLinuxVMs = 16
     public static let linuxDiskGB = 20...2048
     static let defaultGroup = "default"
+    static let keychain = "keychain"
 
     public var github = GitHub()
     public var runner = Runner()
@@ -12,11 +13,12 @@ public struct Config: Codable, Equatable, Sendable {
     public var linux: Linux?
     public var network = Network()
     public var tools = Tools()
+    public var registries: [String: Registry] = [:]
     public var stateDirectory: String?
     public var debug = false
 
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case github, runner, vm, linux, network, tools, debug
+        case github, runner, vm, linux, network, tools, registries, debug
         case stateDirectory = "state_dir"
     }
 
@@ -116,6 +118,19 @@ public struct Config: Codable, Equatable, Sendable {
         }
     }
 
+    /// The login for the private images of one registry.
+    public struct Registry: Codable, Equatable, Sendable {
+        public var username = ""
+        public var tokenFile = Config.keychain
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case username
+            case tokenFile = "token_file"
+        }
+
+        public init() {}
+    }
+
     public struct Tools: Codable, Equatable, Sendable {
         public var tart = "/opt/homebrew/bin/tart"
         public var softnet = "/opt/homebrew/bin/softnet"
@@ -151,8 +166,8 @@ public struct Config: Codable, Equatable, Sendable {
     }
 
     enum Auth: Equatable {
-        case app(clientID: String, installationID: Int, keyFile: String)
-        case token(file: String)
+        case app(clientID: String, installationID: Int, key: SecretSource)
+        case token(SecretSource)
     }
 
     public init() {}
@@ -198,6 +213,7 @@ extension Config {
         linux = try c.decodeIfPresent(Linux.self, forKey: .linux)
         try c.read(.network, into: &network)
         try c.read(.tools, into: &tools)
+        try c.read(.registries, into: &registries)
         try c.read(.stateDirectory, into: &stateDirectory)
         try c.read(.debug, into: &debug)
     }
@@ -289,6 +305,14 @@ extension Config.Network {
     }
 }
 
+extension Config.Registry {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.readRequired(.username, into: &username)
+        try c.read(.tokenFile, into: &tokenFile)
+    }
+}
+
 extension Config.Tools {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.strict(CodingKeys.self)
@@ -358,6 +382,8 @@ extension Config {
             next.vm.warm = 0
             next.linux?.warm = 0
         }
+        let hosts = pools.compactMap { imageHost($0.baseImage) }
+        next.registries = registries.filter { hosts.contains($0.key) }
         if let targets {
             next.github.tokenFiles = github.tokenFiles.filter { name, _ in
                 targets.contains { sameName($0.name, name) }
@@ -382,12 +408,25 @@ extension Config {
                 "linux.warm: must be 0 with several repositories, a VM belongs to one repository")
         }
         try network.validate()
+        try checkRegistries()
         try require(isAbsolute(tools.tart), "tools.tart: must be an absolute path")
         try require(
             isAbsolute(tools.softnet) && tools.softnet.hasSuffix("/softnet"),
             "tools.softnet: must be an absolute path to a file named softnet")
         try require(
             stateDirectory.map(isAbsolute) ?? true, "state_dir: must be an absolute path")
+    }
+
+    func checkRegistries() throws {
+        for (host, registry) in registries {
+            let name = registry.username
+            try require(
+                !name.isEmpty && name.utf8.allSatisfy { $0 > 0x20 && $0 != 0x3A },
+                "registries.\(host).username: enter the user name for the private image")
+            try require(
+                isSecret(registry.tokenFile),
+                "registries.\(host).token_file: must be \"keychain\" or an absolute path")
+        }
     }
 
     private static func explain(_ error: DecodingError) -> String {
@@ -462,15 +501,21 @@ extension Config.GitHub {
         switch (appClientID, installationID, privateKeyFile, own ?? tokenFile) {
         case (nil, nil, nil, let file?):
             let key = own == nil ? "token_file" : "token_files"
-            try require(isAbsolute(file), "github.\(key): must be an absolute path")
-            return .token(file: file)
+            try require(
+                isSecret(file), "github.\(key): must be \"keychain\" or an absolute path")
+            let name = own == nil ? Config.tokenName : Config.tokenName(target.name)
+            return .token(SecretSource(file, name))
         case (nil, nil, nil, nil) where !tokenFiles.isEmpty:
             throw Failure("github.token_files: \(target.name) has no token")
         case (let clientID?, let installationID?, let keyFile?, nil):
             try require(!clientID.isEmpty, "github.app_client_id: must not be empty")
             try require(installationID > 0, "github.installation_id: must be positive")
-            try require(isAbsolute(keyFile), "github.private_key_file: must be an absolute path")
-            return .app(clientID: clientID, installationID: installationID, keyFile: keyFile)
+            try require(
+                isSecret(keyFile),
+                "github.private_key_file: must be \"keychain\" or an absolute path")
+            return .app(
+                clientID: clientID, installationID: installationID,
+                key: SecretSource(keyFile, Config.appKeyName))
         default:
             throw Failure(
                 "github: set either token_file, or all of app_client_id, installation_id "
@@ -653,6 +698,10 @@ func isName(_ text: some StringProtocol) -> Bool {
 private func isSHA256(_ text: String) -> Bool {
     text.utf8.count == 64
         && text.utf8.allSatisfy { isDigit($0) || (0x61...0x66).contains($0) }
+}
+
+private func isSecret(_ setting: String) -> Bool {
+    setting == Config.keychain || isAbsolute(setting)
 }
 
 private func isAbsolute(_ path: String) -> Bool {
