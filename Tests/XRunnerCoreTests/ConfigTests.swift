@@ -59,6 +59,20 @@ let withLinux = example.replacingOccurrences(
     #expect(try Config.parse(example).repositories.map(\.name) == ["your-org"])
 }
 
+@Test func macOSCanBeOff() throws {
+    var config = try Config.parse(example)
+    config.vm.enabled = false
+    #expect(message { try config.validate() }.contains("vm.enabled"))
+    config.linux = Config.Linux()
+    config.linux?.name = config.runner.name
+    try config.validate()
+    #expect(config.pools.map(\.guest) == [.linux])
+    #expect(config.repositories.map(\.name) == ["your-org"])
+    var both = config
+    both.vm.enabled = true
+    #expect(both.needsNewImage(after: config) && !config.needsNewImage(after: both))
+}
+
 @Test func rejectsAnInvalidLinuxSection() throws {
     func problem(_ change: (inout Config.Linux) -> Void) throws -> String {
         var linux = Config.Linux()
@@ -100,6 +114,7 @@ let withLinux = example.replacingOccurrences(
     config.stateDirectory = "/s"
     config.vm.max = 2
     config.vm.warm = 1
+    config.vm.enabled = false
     config.vm.idleTimeoutMinutes = 7
     config.vm.bakeScripts = "/bake"
     var linux = Config.Linux()

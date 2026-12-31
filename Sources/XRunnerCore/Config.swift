@@ -57,6 +57,7 @@ public struct Config: Codable, Equatable, Sendable {
     }
 
     public struct VM: Codable, Equatable, Sendable {
+        public var enabled = true
         public var baseImage =
             "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a"
         public var bakeScripts: String?
@@ -71,7 +72,7 @@ public struct Config: Codable, Equatable, Sendable {
         public var jobTimeoutMinutes = 360
 
         enum CodingKeys: String, CodingKey, CaseIterable {
-            case cpus, max, warm, xcode
+            case enabled, cpus, max, warm, xcode
             case baseImage = "base_image"
             case bakeScripts = "bake_scripts"
             case showWindow = "show_window"
@@ -268,6 +269,7 @@ extension Config.Runner {
 extension Config.VM {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.strict(CodingKeys.self)
+        try c.read(.enabled, into: &enabled)
         try c.readRequired(.baseImage, into: &baseImage)
         try c.read(.bakeScripts, into: &bakeScripts)
         try c.read(.xcode, into: &xcode)
@@ -399,10 +401,13 @@ extension Config {
         try require(
             vm.warm == 0 || github.urls.count == 1,
             "vm.warm: must be 0 with several repositories, a VM belongs to one repository")
+        try require(
+            vm.enabled || linux != nil, "vm.enabled: turn on macOS jobs, Linux jobs or both")
         if let linux {
             try linux.validate()
             try require(
-                !sameName(linux.name, runner.name), "linux.name: must differ from runner.name")
+                !vm.enabled || !sameName(linux.name, runner.name),
+                "linux.name: must differ from runner.name")
             try require(
                 linux.warm == 0 || github.urls.count == 1,
                 "linux.warm: must be 0 with several repositories, a VM belongs to one repository")

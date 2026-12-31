@@ -170,6 +170,9 @@ into the image. xrunner also accepts the Xcode license in the VM. It builds the 
 Turn on **Run Linux jobs** in **Settings › Linux** to run Linux jobs too. In the config file, add a `linux`
 section. An empty section is enough: `"linux": {}`.
 
+To run only Linux jobs, turn off **Run macOS jobs** in **Settings › macOS** (`"enabled": false` in `vm`). The next
+start then deletes the macOS image, which is large to download again.
+
 ```yaml
 jobs:
   test:
@@ -189,7 +192,7 @@ jobs:
 - `vm.show_window`, the timeouts of `vm` and the `network` rules also apply to Linux.
 - The image build installs packages from Ubuntu. With `network.block_internet`, `network.allow` must include
   the Ubuntu servers.
-- Before you turn Linux off, run `xrunner unregister`. It deletes the scale sets on GitHub.
+- Before you turn Linux or macOS off, run `xrunner unregister`. It deletes the scale sets on GitHub.
 
 ### Several repositories
 

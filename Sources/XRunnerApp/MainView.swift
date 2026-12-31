@@ -111,7 +111,8 @@ struct OverviewView: View {
 
     private var emptyText: String {
         let limit = [
-            "\(model.config.vm.max) macOS", model.config.linux.map { "\($0.max) Linux" },
+            model.config.vm.enabled ? "\(model.config.vm.max) macOS" : nil,
+            model.config.linux.map { "\($0.max) Linux" },
         ].compactMap(\.self).joined(separator: " and ")
         return model.activity == .running
             ? "xrunner starts a VM for each job, at most \(limit) at the same time"

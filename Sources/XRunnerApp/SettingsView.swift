@@ -92,21 +92,36 @@ struct SettingsView: View {
 }
 
 private struct MacSettings: View {
+    @Environment(AppModel.self) private var model
     @Binding var draft: SettingsDraft
     @State private var isChoosingXcode = false
 
     var body: some View {
-        JobsSection(
-            label: $draft.config.runner.name, max: $draft.config.vm.max,
-            warm: $draft.config.vm.warm, limit: Config.maxMacVMs,
-            canWait: draft.repositories.count <= 1,
-            note: "macOS permits at most \(Config.maxMacVMs) macOS VMs.")
-        SizeSection(
-            cpus: $draft.config.vm.cpus, memoryMB: $draft.config.vm.memoryMB, minMemoryMB: 4096)
-        ImageSection(
-            draft: $draft, image: $draft.config.vm.baseImage, standard: Config().vm.baseImage,
-            needs: "a macOS image")
-        xcode
+        Section {
+            Toggle("Run macOS jobs", isOn: $draft.config.vm.enabled)
+        } footer: {
+            if draft.config.vm.enabled {
+                Text("Each job gets a macOS VM. The first start downloads about 25 GB.")
+            } else if model.isConfigured, model.config.vm.enabled {
+                Text(
+                    "The next start deletes the macOS image. To use it again, xrunner must download about 25 GB."
+                )
+                Text(leftLabel(model.config.runner.name))
+            }
+        }
+        if draft.config.vm.enabled {
+            JobsSection(
+                label: $draft.config.runner.name, max: $draft.config.vm.max,
+                warm: $draft.config.vm.warm, limit: Config.maxMacVMs,
+                canWait: draft.repositories.count <= 1,
+                note: "macOS permits at most \(Config.maxMacVMs) macOS VMs.")
+            SizeSection(
+                cpus: $draft.config.vm.cpus, memoryMB: $draft.config.vm.memoryMB, minMemoryMB: 4096)
+            ImageSection(
+                draft: $draft, image: $draft.config.vm.baseImage, standard: Config().vm.baseImage,
+                needs: "a macOS image")
+            xcode
+        }
     }
 
     private var xcode: some View {
@@ -149,9 +164,7 @@ private struct LinuxSettings: View {
             Toggle("Run Linux jobs", isOn: isOn)
         } footer: {
             if draft.config.linux == nil, let saved = model.config.linux {
-                Text(
-                    "The label \(saved.name) stays on GitHub, and its jobs wait without a runner. To delete it, run `xrunner unregister` before you save."
-                )
+                Text(leftLabel(saved.name))
             } else {
                 Text(
                     "Each job gets an Ubuntu VM (arm64) with Docker. The first start downloads about 3 GB."
@@ -179,6 +192,10 @@ private struct LinuxSettings: View {
             draft.config.linux = $0 ? model.config.linux ?? Config.Linux() : nil
         }
     }
+}
+
+private func leftLabel(_ name: String) -> LocalizedStringKey {
+    "The label \(name) stays on GitHub, and its jobs wait without a runner. To delete it, run `xrunner unregister` before you save."
 }
 
 private struct JobsSection: View {
