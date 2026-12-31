@@ -163,7 +163,7 @@ jobs:
 
 - The VMs are arm64. The image has Docker with Buildx and Compose, so service containers and job containers work.
 - Containers for `linux/amd64` run in an emulator, which is much slower.
-- The timeouts of `vm` and the `network` rules also apply to Linux.
+- `vm.show_window`, the timeouts of `vm` and the `network` rules also apply to Linux.
 - The image build installs packages from Ubuntu. With `network.block_internet`, `network.allow` must include
   the Ubuntu servers.
 - Before you remove the section, run `xrunner unregister`. It deletes the scale sets on GitHub.
