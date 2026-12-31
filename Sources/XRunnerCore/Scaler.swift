@@ -17,6 +17,7 @@ extension Job {
 
 actor Scaler {
     struct Settings: Sendable {
+        var guest: Guest
         var image: String
         var max: Int
         var warm: Int
@@ -92,18 +93,18 @@ actor Scaler {
     private var tasks: [String: Task<Void, Never>] = [:]
     private var sources: [Source]
     private var starts = 0
-    private var history: JobHistory
+    private let history: JobHistory
 
     init(
         _ settings: Settings, vms: any VMs, githubs: [any RunnerAPI], monitor: Monitor,
-        time: any TimeSource = SystemTime()
+        history: JobHistory, time: any TimeSource = SystemTime()
     ) {
         self.settings = settings
         self.vms = vms
         sources = githubs.map { Source(github: $0) }
         self.monitor = monitor
         self.time = time
-        history = JobHistory(in: settings.state)
+        self.history = history
     }
 
     func handle(_ queue: some JobQueue, _ message: Message, from source: Int)
@@ -146,10 +147,12 @@ actor Scaler {
         let list = runners.sorted { ($0.value.created, $0.key) < ($1.value.created, $1.key) }
             .map { name, runner in
                 Snapshot.VM(
-                    name: name, phase: runner.phase, since: runner.since, job: runner.job)
+                    guest: settings.guest, name: name, phase: runner.phase, since: runner.since,
+                    job: runner.job)
             }
         monitor.update {
-            $0.vms = list
+            let others = $0.vms.filter { $0.guest != settings.guest }
+            $0.vms = settings.guest == .macOS ? list + others : others + list
             $0.historyRevision = history.revision
         }
     }

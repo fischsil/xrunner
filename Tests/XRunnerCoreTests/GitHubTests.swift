@@ -21,7 +21,7 @@ struct GitHubRig {
     let admin: String
     let directory: TemporaryDirectory
 
-    init(credentials: Credentials? = nil, config text: String = example) throws {
+    init(credentials: Credentials? = nil, config text: String = example, pool: Int = 0) throws {
         server = try WebServer()
         directory = try TemporaryDirectory()
         let admin = jwt(expires: unixNow() + 3600)
@@ -45,7 +45,7 @@ struct GitHubRig {
         try directory.write("token", "github_pat_test\n")
         let config = try Config.parse(text)
         github = try GitHub(
-            config, config.github.targets()[0],
+            config, config.github.targets()[0], config.pools[pool],
             credentials: credentials ?? .token(file: directory.file("token")),
             api: url, http: HTTP(httpsOnly: false), retryBase: .milliseconds(1))
     }

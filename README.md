@@ -5,10 +5,10 @@
 [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Self-hosted GitHub Actions runners for macOS. Each job gets a new, isolated VM.**
+**Self-hosted GitHub Actions runners for macOS and Linux. Each job gets a new, isolated VM.**
 
 xrunner is a native Mac app and a command line tool for Apple silicon. It waits for the jobs of your
-repositories, starts a macOS VM for each job, and destroys the VM when the job ends.
+repositories, starts a macOS or Linux VM for each job, and destroys the VM when the job ends.
 
 [<img src="assets/download.svg" alt="Download for macOS" height="44">](https://github.com/fischsil/xrunner/releases/latest)
 
@@ -22,6 +22,7 @@ Get the `.dmg` file from the latest release. You need macOS 26 or later, and [Ta
 - **Isolated:** a job cannot reach your Mac or your private network. See [Security design](#security-design).
 - **Several repositories:** use one organization, or list the repositories of a personal account.
 - **Xcode:** copy the Xcode of your Mac into the VMs with one switch.
+- **Linux:** also run Linux jobs with Docker, on the same Mac. See [Linux](#linux).
 - **Visible:** see live job logs and the history of all jobs in the app.
 - **Small:** written in Swift, with no third-party packages.
 
@@ -50,7 +51,7 @@ jobs:
 | A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
 | The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
 | The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The key or token file must have mode 0600. |
-| An image or a download changes | The base image and the runner archive are pinned by SHA-256. |
+| An image or a download changes | The base images and the runner archives are pinned by SHA-256. The Docker packages for Linux are not pinned, they come signed from Ubuntu. |
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
 | A guest floods the host log | Output is cleaned and limited, also the job logs. |
 | A job hangs | Boot, idle and job timeouts. |
@@ -141,14 +142,40 @@ into the image. xrunner also accepts the Xcode license in the VM. It builds the 
 - iOS simulators are not included. To add one, use a bake script with `xcodebuild -downloadPlatform iOS`.
 - The VM cannot use your keychain. Import the signing certificate from GitHub secrets.
 
+### Linux
+
+Add a `linux` section to the config to run Linux jobs too. An empty section is enough: `"linux": {}`.
+The app has no settings for this yet, but it keeps the section when you save.
+
+```yaml
+jobs:
+  test:
+    runs-on: linux-vm
+```
+
+| Setting | Default | |
+|:---|:---|:---|
+| `name` | `linux-vm` | The label for `runs-on`. It must differ from `runner.name`. |
+| `max`, `warm` | 2, 0 | Separate from `vm.max`. The Apple limit of 2 VMs is only for macOS. |
+| `cpus`, `memory_mb`, `disk_gb` | 4, 4096, 50 | For each VM. The disk uses only the space that has data. |
+| `bake_scripts` | none | Same as `vm.bake_scripts`, for the Linux image. |
+| `base_image`, `runner_sha256` | Ubuntu 24.04 | If you change `runner.version`, also change `runner_sha256`. |
+
+- The VMs are arm64. The image has Docker with Buildx and Compose, so service containers and job containers work.
+- Containers for `linux/amd64` run in an emulator, which is much slower.
+- `vm.show_window`, the timeouts of `vm` and the `network` rules also apply to Linux.
+- The image build installs packages from Ubuntu. With `network.block_internet`, `network.allow` must include
+  the Ubuntu servers.
+- Before you remove the section, run `xrunner unregister`. It deletes the scale sets on GitHub.
+
 ### Several repositories
 
 - One token can serve all repositories of one owner (`github.token_file`). A repository can also have its own
   token: select **Own token** in the app, or add it to `github.token_files`. Then the owners can differ.
-- They share the VM image and the limit `vm.max`. The next free slot goes to the repository with the
+- They share the VM images and the limits (`vm.max`, `linux.max`). The next free slot goes to the repository with the
   fewest VMs.
 - Each VM belongs to one repository. A VM without a job gives up its slot when another repository waits.
-  `vm.warm` must be 0.
+  `vm.warm` and `linux.warm` must be 0.
 - At the start, all repositories must connect. After that, a repository that has a problem does not stop
   the others. The status names it.
 - Before you remove a repository from the list, run `xrunner unregister`. It deletes the scale sets of all
@@ -186,10 +213,10 @@ xrunner run
 SIGINT and SIGTERM stop all jobs and destroy all VMs. If xrunner crashes, the next start removes the
 VMs that remain. All state is in `~/Library/Application Support/xrunner`, separate from `~/.tart`.
 
-xrunner keeps one VM image, its base image and one runner archive, and removes the old ones after each
+For each guest system, xrunner keeps one VM image, its base image and one runner archive. It removes the old ones after each
 build. The files share their data on disk (APFS clones), so Finder and `du` show much more than the real use.
 
-GitHub refuses old runners after some time. Update `runner.version` and `runner.sha256` regularly.
+GitHub refuses old runners after some time. Update `runner.version`, `runner.sha256` and `linux.runner_sha256` regularly.
 
 ## Develop
 
@@ -199,7 +226,7 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Report
 ```bash
 swift format lint --strict --recursive Sources Tests Package.swift
 swift test
-XRUNNER_DOWNLOAD=1 swift test --filter downloadsThePinnedRunner   # downloads the real runner
+XRUNNER_DOWNLOAD=1 swift test --filter downloadsThePinnedRunners   # downloads the real runners
 ```
 
 `XRunnerCore` has all the logic. `xrunner` is the command line tool and also the engine of the app.

@@ -18,6 +18,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     }
 
     public struct VM: Codable, Equatable, Sendable, Identifiable {
+        public var guest: Guest
         public var name: String
         public var phase: Phase
         public var since: Int
@@ -36,8 +37,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
         public var problem: String?
         public var id: String { name }
 
-        init(_ target: Config.Target, _ state: State) {
-            (name, url, self.state) = (target.name, target.url, state)
+        init(_ name: String, _ target: Config.Target, _ state: State) {
+            (self.name, url, self.state) = (name, target.url, state)
         }
     }
 

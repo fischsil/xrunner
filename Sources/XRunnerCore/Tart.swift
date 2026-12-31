@@ -12,10 +12,14 @@ enum Input: Sendable {
 
 let sharedName = "xrunner"
 
+private let launcher = #"""
+    if [ "$(uname)" = Darwin ]; then exec /bin/zsh -lc "$@"; else exec /bin/bash -lc "$@"; fi
+    """#
+
 protocol VMs: Sendable {
     func list() async throws -> [String]
     func clone(_ source: String, to name: String) async throws
-    func resize(_ name: String, cpus: Int, memoryMB: Int) async throws
+    func resize(_ name: String, cpus: Int, memoryMB: Int, diskGB: Int?) async throws
     func rename(_ name: String, to newName: String) async throws
     func start(_ name: String, sharing directory: String?) throws -> Latch
     func waitReady(_ name: String) async throws
@@ -24,7 +28,7 @@ protocol VMs: Sendable {
     func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
         async throws
     func destroy(_ name: String) async throws
-    func removeDownloads(except base: String) async throws
+    func removeDownloads(except bases: [String]) async throws
 }
 
 extension VMs {
@@ -69,7 +73,10 @@ final class Tart: VMs {
     }
 
     @discardableResult
-    private func run(_ arguments: String...) async throws -> String {
+    private func run(_ arguments: String...) async throws -> String { try await run(arguments) }
+
+    @discardableResult
+    private func run(_ arguments: [String]) async throws -> String {
         let child = try spawn(arguments)
         return try await drive(child, arguments[0], .none)
     }
@@ -114,15 +121,17 @@ final class Tart: VMs {
         }
     }
 
-    func removeDownloads(except base: String) async throws {
-        for name in try await list("oci") where name != base {
+    func removeDownloads(except bases: [String]) async throws {
+        for name in try await list("oci") where !bases.contains(name) {
             Log.info("removing unused base image image=\(name)")
             try await run("delete", name)
         }
     }
 
-    func resize(_ name: String, cpus: Int, memoryMB: Int) async throws {
-        try await run("set", name, "--cpu", String(cpus), "--memory", String(memoryMB))
+    func resize(_ name: String, cpus: Int, memoryMB: Int, diskGB: Int?) async throws {
+        try await run(
+            ["set", name, "--cpu", String(cpus), "--memory", String(memoryMB)]
+                + (diskGB.map { ["--disk-size", String($0)] } ?? []))
     }
 
     func rename(_ name: String, to newName: String) async throws {
@@ -169,7 +178,7 @@ final class Tart: VMs {
         var argv = ["exec"]
         var stdin = Child.Stream.pipe
         if case .none = input { stdin = .null } else { argv.append("-i") }
-        argv += [name, "/bin/zsh", "-lc", script, "xrunner"] + arguments
+        argv += [name, "/bin/sh", "-c", launcher, "sh", script, "xrunner"] + arguments
         let child = try spawn(argv, stdin: stdin)
         return try await drive(child, "exec", input)
     }
@@ -177,7 +186,7 @@ final class Tart: VMs {
     func stream(_ name: String, _ script: String, to sink: @escaping @Sendable ([UInt8]) -> Void)
         async throws
     {
-        let child = try spawn(["exec", name, "/bin/zsh", "-lc", script])
+        let child = try spawn(["exec", name, "/bin/sh", "-c", launcher, "sh", script])
         try await context("tart exec") {
             try await follow(child) { if let file = $0 { drain(file, sink) } }
         }

@@ -218,8 +218,10 @@ actor GitHub: RunnerAPI {
     private let http: HTTP
     private let api: String
     nonisolated let target: Config.Target
+    nonisolated let pool: Pool
+    nonisolated let title: String
     private let group: String?
-    private let name: String
+    private var name: String { pool.label }
     private let credentials: Credentials
     private let retryBase: Duration
     private var scaleSet: Int?
@@ -227,19 +229,24 @@ actor GitHub: RunnerAPI {
     private var pendingLogin: Login?
 
     static func all(_ config: Config) throws -> [GitHub] {
-        try config.github.targets().map { target in
+        let logins = try config.github.targets().map { target in
             let credentials = try context(target.name) {
                 try Credentials.load(config.github.auth(for: target))
             }
-            return GitHub(
-                config, target, credentials: credentials, api: apiBase(target), http: HTTP(),
-                retryBase: .seconds(1))
+            return (target, credentials)
+        }
+        return config.pools.flatMap { pool in
+            logins.map { target, credentials in
+                GitHub(
+                    config, target, pool, credentials: credentials, api: apiBase(target),
+                    http: HTTP(), retryBase: .seconds(1))
+            }
         }
     }
 
     init(
-        _ config: Config, _ target: Config.Target, credentials: Credentials, api: String,
-        http: HTTP, retryBase: Duration
+        _ config: Config, _ target: Config.Target, _ pool: Pool, credentials: Credentials,
+        api: String, http: HTTP, retryBase: Duration
     ) {
         self.credentials = credentials
         self.api = api
@@ -247,7 +254,8 @@ actor GitHub: RunnerAPI {
         self.retryBase = retryBase
         self.target = target
         group = config.github.usesDefaultGroup ? nil : config.github.runnerGroup
-        name = config.runner.name
+        self.pool = pool
+        title = config.title(target, pool)
     }
 
     fileprivate func send(

@@ -14,15 +14,25 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
     return (directory, spec)
 }
 
+extension ImageSpec {
+    fileprivate init(_ config: Config) throws { try self.init(config, config.pools[0]) }
+}
+
+private func ensureImage(
+    _ vms: FakeVMs, _ spec: ImageSpec, _ directory: TemporaryDirectory
+) async throws -> String {
+    try await ensureImages(vms, [spec], cache: directory.path)[0]
+}
+
 @Suite struct ImageTests {
     @Test func bakesOnceAndReplacesOldImages() async throws {
         var (directory, spec) = try setup()
         let vms = FakeVMs()
-        let first = try await ensureImage(vms, spec, cache: directory.path)
-        #expect(try await ensureImage(vms, spec, cache: directory.path) == first)
+        let first = try await ensureImage(vms, spec, directory)
+        #expect(try await ensureImage(vms, spec, directory) == first)
         #expect(vms.called("clone") == 1)
         spec.scripts.append(.init(name: "a.sh", content: "true"))
-        let second = try await ensureImage(vms, spec, cache: directory.path)
+        let second = try await ensureImage(vms, spec, directory)
         #expect(first != second)
         #expect(vms.names == [second])
     }
@@ -35,13 +45,32 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
             for name in ["old.tar.gz", "new.tar.gz.partial", "share"] {
                 try directory.write(name, "x")
             }
-            _ = try await ensureImage(vms, spec, cache: directory.path)
+            _ = try await ensureImage(vms, spec, directory)
             #expect(
                 try FileManager.default.contentsOfDirectory(atPath: directory.path)
                     == ["\(runnerHash).tar.gz"])
         }
         #expect(vms.names.count == 1 && vms.called("destroy image-old") == 2)
         #expect(vms.called("removeDownloads except \(spec.base)") == 2)
+    }
+
+    @Test func buildsAndKeepsOneImageForEachGuest() async throws {
+        let (directory, mac) = try setup()
+        var config = try Config.parse(example)
+        config.linux = Config.Linux()
+        config.linux?.runnerSHA256 = runnerHash
+        try directory.write("a.sh", "own")
+        config.linux?.bakeScripts = directory.path
+        let linux = try ImageSpec(config, config.pools[1])
+        #expect(linux.scripts.map(\.name) == ["Linux setup", "a.sh", "machine ID reset"])
+        #expect(linux.runnerURL.contains("actions-runner-linux-arm64-"))
+        let vms = FakeVMs()
+        let both = try await ensureImages(vms, [mac, linux], cache: directory.path)
+        #expect(vms.names == both.sorted() && Set(both).count == 2)
+        #expect(vms.calls.contains { $0.hasPrefix("resize") && $0.hasSuffix(" 4 4096 50") })
+        #expect(vms.called("removeDownloads except \(mac.base) \(linux.base)") == 1)
+        #expect(try await ensureImage(vms, mac, directory) == both[0])
+        #expect(vms.names == [both[0]])
     }
 
     @Test func copiesTheRunnerInSmallParts() async throws {
@@ -51,7 +80,7 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         let path = directory.file("\(spec.runnerSHA256).tar.gz")
         try Data(archive).write(to: URL(filePath: path))
         let vms = FakeVMs()
-        _ = try await ensureImage(vms, spec, cache: directory.path)
+        _ = try await ensureImage(vms, spec, directory)
         let parts = vms.state.withLock { $0.received }
         #expect(parts.map(\.count) == [8 << 20, 8 << 20, 4 << 20])
         #expect(Array(parts.joined()) == archive)
@@ -70,13 +99,13 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         }
         try update("27B52")
         let vms = FakeVMs()
-        let first = try await ensureImage(vms, ImageSpec(config), cache: directory.path)
+        let first = try await ensureImage(vms, ImageSpec(config), directory)
         #expect(vms.called("exec") == 4)
         #expect(vms.calls.contains { $0.hasSuffix("sharing \(directory.path)/share") })
         #expect(!FileManager.default.fileExists(atPath: directory.file("share")))
-        #expect(try await ensureImage(vms, ImageSpec(config), cache: directory.path) == first)
+        #expect(try await ensureImage(vms, ImageSpec(config), directory) == first)
         try update("27C1")
-        #expect(try await ensureImage(vms, ImageSpec(config), cache: directory.path) != first)
+        #expect(try await ensureImage(vms, ImageSpec(config), directory) != first)
         config.vm.xcode = "Xcode.app"
         #expect(message { try config.validate() }.contains("vm.xcode"))
     }
@@ -91,7 +120,7 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         let vms = FakeVMs()
         vms.set { $0.failExecute = true }
         #expect(
-            await failure { try await ensureImage(vms, spec, cache: directory.path) }
+            await failure { try await ensureImage(vms, spec, directory) }
                 .contains("bake image: install runner: exit 1"))
         #expect(vms.names.isEmpty)
     }
@@ -101,7 +130,7 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
         try directory.write("\(runnerHash).tar.gz", "changed")
         let vms = FakeVMs()
         #expect(
-            await failure { try await ensureImage(vms, spec, cache: directory.path) }
+            await failure { try await ensureImage(vms, spec, directory) }
                 .contains("pinned"))
         #expect(vms.called("clone") == 0)
     }
@@ -136,11 +165,15 @@ private func setup() throws -> (TemporaryDirectory, ImageSpec) {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["XRUNNER_DOWNLOAD"] != nil))
-    func downloadsThePinnedRunner() async throws {
+    func downloadsThePinnedRunners() async throws {
         let directory = try TemporaryDirectory()
-        let spec = try ImageSpec(Config.parse(example))
-        _ = try await fetchRunner(
-            spec.runnerURL, sha256: spec.runnerSHA256, cache: directory.path, http: HTTP())
+        var config = try Config.parse(example)
+        config.linux = Config.Linux()
+        for pool in config.pools {
+            let spec = try ImageSpec(config, pool)
+            _ = try await fetchRunner(
+                spec.runnerURL, sha256: spec.runnerSHA256, cache: directory.path, http: HTTP())
+        }
     }
 
     @Test func parsesVersions() {

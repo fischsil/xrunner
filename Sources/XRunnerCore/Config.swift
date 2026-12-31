@@ -7,13 +7,14 @@ public struct Config: Codable, Equatable, Sendable {
     public var github = GitHub()
     public var runner = Runner()
     public var vm = VM()
+    public var linux: Linux?
     public var network = Network()
     public var tools = Tools()
     public var stateDirectory: String?
     public var debug = false
 
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case github, runner, vm, network, tools, debug
+        case github, runner, vm, linux, network, tools, debug
         case stateDirectory = "state_dir"
     }
 
@@ -75,6 +76,32 @@ public struct Config: Codable, Equatable, Sendable {
             case idleTimeoutMinutes = "idle_timeout_mins"
             case jobTimeoutMinutes = "job_timeout_mins"
         }
+    }
+
+    /// Turns on Linux VMs. They share the runner version, the network and the timeouts of `vm`.
+    public struct Linux: Codable, Equatable, Sendable {
+        public var name = "linux-vm"
+        public var baseImage =
+            "ghcr.io/cirruslabs/ubuntu@sha256:aea9de7faa787bb6552026acd4d822b7b42105fef992406b540616f61b9168d9"
+        public var runnerSHA256 =
+            "e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0"
+        public var bakeScripts: String?
+        public var cpus = 4
+        public var memoryMB = 4096
+        public var diskGB = 50
+        public var max = 2
+        public var warm = 0
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case name, cpus, max, warm
+            case baseImage = "base_image"
+            case runnerSHA256 = "runner_sha256"
+            case bakeScripts = "bake_scripts"
+            case memoryMB = "memory_mb"
+            case diskGB = "disk_gb"
+        }
+
+        public init() {}
     }
 
     public struct Network: Codable, Equatable, Sendable {
@@ -166,6 +193,7 @@ extension Config {
         try c.readRequired(.github, into: &github)
         try c.readRequired(.runner, into: &runner)
         try c.readRequired(.vm, into: &vm)
+        linux = try c.decodeIfPresent(Linux.self, forKey: .linux)
         try c.read(.network, into: &network)
         try c.read(.tools, into: &tools)
         try c.read(.stateDirectory, into: &stateDirectory)
@@ -236,6 +264,21 @@ extension Config.VM {
     }
 }
 
+extension Config.Linux {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.strict(CodingKeys.self)
+        try c.read(.name, into: &name)
+        try c.read(.baseImage, into: &baseImage)
+        try c.read(.runnerSHA256, into: &runnerSHA256)
+        try c.read(.bakeScripts, into: &bakeScripts)
+        try c.read(.cpus, into: &cpus)
+        try c.read(.memoryMB, into: &memoryMB)
+        try c.read(.diskGB, into: &diskGB)
+        try c.read(.max, into: &max)
+        try c.read(.warm, into: &warm)
+    }
+}
+
 extension Config.Network {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.strict(CodingKeys.self)
@@ -288,14 +331,17 @@ extension Config {
     var stateRoot: String { stateDirectory ?? Self.defaultDirectory }
 
     public func needsNewImage(after old: Self) -> Bool {
-        func parts(_ config: Self) -> [String?] {
-            [
-                config.vm.baseImage, config.vm.bakeScripts, config.vm.xcode,
-                config.runner.version, config.runner.sha256, String(config.vm.cpus),
-                String(config.vm.memoryMB),
-            ]
+        func images(_ config: Self) -> [[String?]] {
+            config.pools.map {
+                [
+                    $0.guest.rawValue, $0.baseImage, $0.bakeScripts, $0.xcode,
+                    config.runner.version, $0.runnerSHA256, String($0.cpus), String($0.memoryMB),
+                    $0.diskGB.map(String.init),
+                ]
+            }
         }
-        return parts(self) != parts(old)
+        let built = images(old)
+        return images(self).contains { !built.contains($0) }
     }
 
     /// Clears the settings that are not valid for the kind of the GitHub URLs.
@@ -306,7 +352,10 @@ extension Config {
             next.github.runnerGroup = nil
             next.github.allowedRepositories = []
         }
-        if github.urls.count > 1 { next.vm.warm = 0 }
+        if github.urls.count > 1 {
+            next.vm.warm = 0
+            next.linux?.warm = 0
+        }
         if let targets {
             next.github.tokenFiles = github.tokenFiles.filter { name, _ in
                 targets.contains { sameName($0.name, name) }
@@ -322,6 +371,14 @@ extension Config {
         try require(
             vm.warm == 0 || github.urls.count == 1,
             "vm.warm: must be 0 with several repositories, a VM belongs to one repository")
+        if let linux {
+            try linux.validate()
+            try require(
+                !sameName(linux.name, runner.name), "linux.name: must differ from runner.name")
+            try require(
+                linux.warm == 0 || github.urls.count == 1,
+                "linux.warm: must be 0 with several repositories, a VM belongs to one repository")
+        }
         try network.validate()
         try require(isAbsolute(tools.tart), "tools.tart: must be an absolute path")
         try require(
@@ -388,10 +445,6 @@ extension Config.GitHub {
     }
 
     public var usesDefaultGroup: Bool { runnerGroup?.lowercased() == Config.defaultGroup }
-
-    public var repositories: [Snapshot.Repository] {
-        ((try? targets()) ?? []).map { Snapshot.Repository($0, .disconnected) }
-    }
 
     public func ownTokenFile(for target: Config.Target) -> String? {
         tokenFiles.first { sameName($0.key, target.name) }?.value
@@ -472,9 +525,7 @@ extension Config.GitHub {
 
 extension Config.Runner {
     fileprivate func validate() throws {
-        try require(
-            isName(name) && name.utf8.count <= 63,
-            "runner.name: use letters, digits, '.', '_' and '-'")
+        try checkLabel(name, "runner.name")
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         try require(
             parts.count == 3
@@ -492,21 +543,11 @@ extension Config.VM {
     var jobTimeout: Duration { .seconds(jobTimeoutMinutes * 60) }
 
     fileprivate func validate() throws {
-        let parts = baseImage.components(separatedBy: "@sha256:")
-        let pinned =
-            parts.count == 2 && isSHA256(parts[1]) && parts[0].contains("/")
-            && (parts[0].utf8.first.map(isAlphanumeric) ?? false)
-            && parts[0].utf8.allSatisfy { isAlphanumeric($0) || "._-/:".utf8.contains($0) }
-        try require(pinned, "vm.base_image: must be pinned as registry/name@sha256:<digest>")
+        try checkMachine(self, "vm", minMemoryMB: 4096)
         let limit = Config.maxMacVMs
         try require(
             (1...limit).contains(max),
             "vm.max: must be 1 or \(limit), macOS runs at most \(limit) macOS VMs")
-        try require(warm >= 0, "vm.warm: must not be negative")
-        try require(warm <= max, "vm.warm: must not exceed vm.max")
-        try require((1...1024).contains(cpus), "vm.cpus: must be between 1 and 1024")
-        try require(
-            (4096...(1 << 24)).contains(memoryMB), "vm.memory_mb: must be at least 4096")
         for (name, value, limit) in [
             ("boot_timeout_secs", bootTimeoutSeconds, 3600),
             ("idle_timeout_mins", idleTimeoutMinutes, 7 * 24 * 60),
@@ -516,11 +557,55 @@ extension Config.VM {
                 (1...limit).contains(value), "vm.\(name): must be between 1 and \(limit)")
         }
         try require(
-            bakeScripts.map(isAbsolute) ?? true, "vm.bake_scripts: must be an absolute path")
-        try require(
             xcode.map { isAbsolute($0) && $0.hasSuffix(".app") } ?? true,
             "vm.xcode: must be an absolute path to Xcode.app")
     }
+}
+
+extension Config.Linux {
+    fileprivate func validate() throws {
+        try checkLabel(name, "linux.name")
+        try require(isSHA256(runnerSHA256), "linux.runner_sha256: must be 64 lowercase hex digits")
+        try checkMachine(self, "linux", minMemoryMB: 2048)
+        try require((1...16).contains(max), "linux.max: must be between 1 and 16")
+        try require((20...2048).contains(diskGB), "linux.disk_gb: must be between 20 and 2048")
+    }
+}
+
+private protocol Machine {
+    var baseImage: String { get }
+    var bakeScripts: String? { get }
+    var cpus: Int { get }
+    var memoryMB: Int { get }
+    var max: Int { get }
+    var warm: Int { get }
+}
+
+extension Config.VM: Machine {}
+extension Config.Linux: Machine {}
+
+private func checkMachine(_ machine: some Machine, _ key: String, minMemoryMB: Int) throws {
+    let parts = machine.baseImage.components(separatedBy: "@sha256:")
+    let pinned =
+        parts.count == 2 && isSHA256(parts[1]) && parts[0].contains("/")
+        && (parts[0].utf8.first.map(isAlphanumeric) ?? false)
+        && parts[0].utf8.allSatisfy { isAlphanumeric($0) || "._-/:".utf8.contains($0) }
+    try require(pinned, "\(key).base_image: must be pinned as registry/name@sha256:<digest>")
+    try require(machine.warm >= 0, "\(key).warm: must not be negative")
+    try require(machine.warm <= machine.max, "\(key).warm: must not exceed \(key).max")
+    try require((1...1024).contains(machine.cpus), "\(key).cpus: must be between 1 and 1024")
+    try require(
+        (minMemoryMB...(1 << 24)).contains(machine.memoryMB),
+        "\(key).memory_mb: must be at least \(minMemoryMB)")
+    try require(
+        machine.bakeScripts.map(isAbsolute) ?? true,
+        "\(key).bake_scripts: must be an absolute path")
+}
+
+private func checkLabel(_ name: String, _ key: String) throws {
+    try require(
+        isName(name) && name.utf8.count <= 63,
+        "\(key): use letters, digits, '.', '_' and '-'")
 }
 
 extension Config.Network {

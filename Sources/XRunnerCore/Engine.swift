@@ -4,6 +4,13 @@ public enum Action: String, Sendable {
     case check, bake, verify, run, unregister
 }
 
+private struct Listener: Sendable {
+    let github: GitHub
+    let connection: Int
+    let scaler: Scaler
+    let source: Int
+}
+
 public struct Engine: Sendable {
     private static let ephemeral = [vmPrefix, bakePrefix, verifyPrefix]
     private static let shutdownLimit = Duration.seconds(150)
@@ -74,22 +81,26 @@ public struct Engine: Sendable {
     private func work(_ action: Action, _ tart: Tart, _ cache: String)
         async throws
     {
-        let spec = try ImageSpec(config)
+        let specs = try config.pools.map { try ImageSpec(config, $0) }
         guard
-            let image = try await untilStopped({ [config] in
-                let image = try await ensureImage(tart, spec, cache: cache)
+            let images = try await untilStopped({ [config] in
+                let images = try await ensureImages(tart, specs, cache: cache)
                 if action == .verify {
-                    try await verify(
-                        tart, image: image, boot: config.vm.bootTimeout,
-                        reachesInternet: !config.network.blockInternet)
+                    for (pool, image) in zip(config.pools, images) {
+                        say("\(pool.label):")
+                        try await verify(
+                            tart, image: image, boot: config.vm.bootTimeout,
+                            reachesInternet: !config.network.blockInternet)
+                    }
                 }
-                return image
+                return images
             })
         else {
             if action == .run { return }
             throw Failure("interrupted")
         }
-        if action == .run { try await serve(tart, image) } else { say("\(image) is ready") }
+        if action == .run { return try await serve(tart, images) }
+        for image in images { say("\(image) is ready") }
     }
 
     private func untilStopped<T: Sendable>(_ body: @escaping @Sendable () async throws -> T)
@@ -101,42 +112,69 @@ public struct Engine: Sendable {
         }
     }
 
-    private func serve(_ tart: Tart, _ image: String) async throws {
+    private func serve(_ tart: Tart, _ images: [String]) async throws {
         monitor.enter(.connecting)
         let githubs = try connect(config)
         monitor.update {
-            $0.repositories = githubs.map { Snapshot.Repository($0.target, .connecting) }
+            $0.repositories = githubs.map { Snapshot.Repository($0.title, $0.target, .connecting) }
         }
         guard
-            try await untilStopped({ [config] in
+            try await untilStopped({
                 try await each(githubs) { github in
                     let id = try await github.register()
                     Log.info(
-                        "scale set is ready name=\(config.runner.name) id=\(id) "
+                        "scale set is ready name=\(github.pool.label) id=\(id) "
                             + "github=\(github.target.name)")
                 }
             }) != nil
         else { return }
-        let settings = Scaler.Settings(
-            image: image, max: config.vm.max, warm: config.vm.warm,
-            bootTimeout: config.vm.bootTimeout, idleTimeout: config.vm.idleTimeout,
-            jobTimeout: config.vm.jobTimeout,
-            allowedRepositories: config.github.allowedRepositories,
-            origin: githubs[0].target.origin, state: config.stateRoot)
-        let scaler = Scaler(settings, vms: tart, githubs: githubs, monitor: monitor)
-        await withTaskGroup { group in
-            for (source, github) in githubs.enumerated() {
-                group.addTask { await keepListening(github, source, scaler) }
+        let history = JobHistory(in: config.stateRoot)
+        var scalers: [Scaler] = []
+        var listeners: [Listener] = []
+        for (pool, image) in zip(config.pools, images) {
+            let members = githubs.enumerated().filter { $0.element.pool.guest == pool.guest }
+            let settings = Scaler.Settings(
+                guest: pool.guest, image: image, max: pool.max, warm: pool.warm,
+                bootTimeout: config.vm.bootTimeout, idleTimeout: config.vm.idleTimeout,
+                jobTimeout: config.vm.jobTimeout,
+                allowedRepositories: config.github.allowedRepositories,
+                origin: githubs[0].target.origin, state: config.stateRoot)
+            let scaler = Scaler(
+                settings, vms: tart, githubs: members.map(\.element), monitor: monitor,
+                history: history)
+            scalers.append(scaler)
+            for (source, member) in members.enumerated() {
+                listeners.append(
+                    Listener(
+                        github: member.element, connection: member.offset, scaler: scaler,
+                        source: source))
             }
+        }
+        await withTaskGroup { group in
+            for listener in listeners { group.addTask { await keepListening(listener) } }
         }
         Log.info("shutting down")
         monitor.enter(.stopping)
-        try await scaler.shutdown(limit: Self.shutdownLimit)
+        try await shutDown(scalers)
     }
 
-    private func keepListening(
-        _ github: GitHub, _ source: Int, _ scaler: Scaler
-    ) async {
+    private func shutDown(_ scalers: [Scaler]) async throws {
+        let problems = await withTaskGroup { group in
+            for scaler in scalers {
+                group.addTask { () -> String? in
+                    do {
+                        try await scaler.shutdown(limit: Self.shutdownLimit)
+                        return nil
+                    } catch { return "\(error)" }
+                }
+            }
+            return await group.reduce(into: [String]()) { if let one = $1 { $0.append(one) } }
+        }
+        try require(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+
+    private func keepListening(_ listener: Listener) async {
+        let (github, connection) = (listener.github, listener.connection)
         let owner = hostName()
         let time = SystemTime()
         var failures = 0
@@ -148,10 +186,10 @@ public struct Engine: Sendable {
                         try await github.openSession(owner: owner)
                     })
                 else { return }
-                monitor.setConnection(source, .connected)
+                monitor.setConnection(connection, .connected)
                 var problem: (any Error)?
                 do {
-                    _ = try await untilStopped { try await listen(session, source, scaler) }
+                    _ = try await untilStopped { try await listen(session, listener) }
                 } catch { problem = error }
                 do { try await withLimit(.seconds(10)) { try await session.close() } } catch {
                     Log.warn("cannot close the message session: \(error)")
@@ -160,23 +198,25 @@ public struct Engine: Sendable {
             } catch {
                 failures = time.now() - begin > .seconds(300) ? 0 : failures + 1
                 let wait = backoff(failures)
-                await scaler.disconnected(source)
-                monitor.setConnection(source, .lost, "\(error)")
+                await listener.scaler.disconnected(listener.source)
+                monitor.setConnection(connection, .lost, "\(error)")
                 Log.warn(
-                    "lost the message session github=\(github.target.name) retry_in=\(wait): "
+                    "lost the message session github=\(github.title.debugDescription) retry_in=\(wait): "
                         + "\(error)")
                 _ = try? await untilStopped { try await time.sleep(for: wait) }
             }
         }
     }
 
-    private func listen(_ session: Session, _ source: Int, _ scaler: Scaler) async throws {
+    private func listen(_ session: Session, _ listener: Listener) async throws {
+        let (scaler, source) = (listener.scaler, listener.source)
+        let capacity = listener.github.pool.max
         let first = Message(statistics: await session.statistics)
         try await scaler.handle(session, first, from: source)
         Log.info("waiting for jobs")
         var last = 0
         while true {
-            if let message = try await session.next(after: last, capacity: config.vm.max) {
+            if let message = try await session.next(after: last, capacity: capacity) {
                 last = message.id
                 try await scaler.handle(session, message, from: source)
                 try await session.acknowledge(last)
@@ -196,7 +236,7 @@ private func each(
                 do {
                     try await body(github)
                     return nil
-                } catch { return (index, "\(github.target.name): \(error)") }
+                } catch { return (index, "\(github.title): \(error)") }
             }
         }
         var problems: [(Int, String)] = []

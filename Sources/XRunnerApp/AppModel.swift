@@ -58,7 +58,7 @@ final class AppModel {
     var repositories: [Snapshot.Repository] {
         let isOffline =
             snapshot.repositories.isEmpty || [.stopping, .stopped].contains(snapshot.stage)
-        return isOffline ? config.github.repositories : snapshot.repositories
+        return isOffline ? config.repositories : snapshot.repositories
     }
 
     var history: [JobRecord] {

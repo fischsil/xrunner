@@ -100,6 +100,42 @@ import Testing
         #expect(good.requests("DELETE", "\(sets)/9/sessions/s1").count == 1)
     }
 
+    @Test func runsMacAndLinuxVMsSideBySide() async throws {
+        let tart = try TartRig()
+        var config = try tart.engineConfig()
+        config.linux = Config.Linux()
+        config.linux?.runnerSHA256 = runnerHash
+        let rigs = try (0..<2).map { try GitHubRig(config: withLinux, pool: $0) }
+        for rig in rigs {
+            _ = try await rig.open()
+            rig.server.on("DELETE", "\(sets)/9/sessions/s1", .status(204))
+            rig.server.on("GET", "/queue", .status(202))
+            rig.server.on(
+                "POST", "\(sets)/9/generatejitconfig",
+                .json(200, #"{"runner":{"id":3},"encodedJITConfig":"jit"}"#))
+        }
+        let monitor = Monitor()
+        let stop = Latch()
+        let engine = Engine(config, monitor: monitor, stop: stop) { _ in rigs.map(\.github) }
+        let run = Task { try await engine.prepared(.run) }
+        try await eventually("each guest gets a VM") {
+            rigs.allSatisfy { $0.requests("POST", "\(sets)/9/generatejitconfig").count > 0 }
+        }
+        #expect(
+            monitor.snapshot.repositories.map(\.name) == [
+                "your-org (mac-vm)", "your-org (linux-vm)",
+            ])
+        #expect(monitor.snapshot.repositories.map(\.state) == [.connected, .connected])
+        stop.fire()
+        try await run.value
+        let left = try FileManager.default.contentsOfDirectory(
+            atPath: tart.directory.file("state/tart/vm"))
+        #expect(left.count == 2 && left.allSatisfy { $0.hasPrefix("image-") })
+        let clones = try tart.directory.read("state/tart/argv").split(separator: "\n")
+            .filter { $0.hasPrefix("clone image-") && $0.contains(" xr-") }
+        #expect(Set(clones.compactMap { $0.split(separator: " ").dropFirst().first }).count == 2)
+    }
+
     @Test func checkNamesEachRepositoryThatFails() async throws {
         let tart = try TartRig()
         let rigs = try [GitHubRig(), GitHubRig()]
