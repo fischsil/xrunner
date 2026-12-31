@@ -11,12 +11,14 @@ struct SettingsView: View {
         Form {
             switch model.settingsPane {
             case .github: GitHubSettings(draft: $model.draft)
-            case .machines: MachineSettings(draft: $model.draft)
+            case .mac: MacSettings(draft: $model.draft)
+            case .linux: LinuxSettings(draft: $model.draft)
             case .network: NetworkSettings(draft: $model.draft)
             case .advanced: AdvancedSettings(config: $model.draft.config)
             }
         }
         .formStyle(.grouped)
+        .disabled(model.isSaving)
         .safeAreaInset(edge: .top) {
             Picker("Settings", selection: $model.settingsPane) {
                 ForEach(SettingsPane.allCases, id: \.self) { Text($0.rawValue) }
@@ -32,7 +34,9 @@ struct SettingsView: View {
         HStack {
             message
             Spacer()
-            if model.hasChanges {
+            if model.isSaving {
+                ProgressView().controlSize(.small)
+            } else if model.hasChanges {
                 Button("Revert") { model.revert() }
                 Button("Save", action: save)
                     .buttonStyle(.borderedProminent).keyboardShortcut("s")
@@ -73,77 +77,31 @@ struct SettingsView: View {
     }
 
     private func save() {
-        do { try model.save() } catch {
-            problem = readable(error)
-            if let pane = SettingsPane(problem: "\(error)") { model.settingsPane = pane }
+        Task {
+            do { try await model.save() } catch {
+                problem = readable(error)
+                if let pane = SettingsPane(problem: "\(error)") { model.settingsPane = pane }
+            }
         }
     }
 }
 
-private struct MachineSettings: View {
+private struct MacSettings: View {
     @Binding var draft: SettingsDraft
     @State private var isChoosingXcode = false
 
     var body: some View {
-        jobs
-        size
+        JobsSection(
+            label: $draft.config.runner.name, max: $draft.config.vm.max,
+            warm: $draft.config.vm.warm, limit: Config.maxMacVMs,
+            canWait: draft.repositories.count <= 1,
+            note: "macOS permits at most \(Config.maxMacVMs) macOS VMs.")
+        SizeSection(
+            cpus: $draft.config.vm.cpus, memoryMB: $draft.config.vm.memoryMB, minMemoryMB: 4096)
+        ImageSection(
+            image: $draft.config.vm.baseImage, standard: Config().vm.baseImage,
+            needs: "a macOS image")
         xcode
-        Section {
-            Toggle("Show the VM window", isOn: $draft.config.vm.showWindow)
-        } footer: {
-            Text("If you close the window of a VM, the VM stops and its job fails.")
-        }
-    }
-
-    private var jobs: some View {
-        Section {
-            TextField("Label for runs-on", text: $draft.config.runner.name)
-            Picker("VMs at the same time", selection: $draft.config.vm.max) {
-                ForEach(1...Config.maxMacVMs, id: \.self) { Text("\($0)") }
-            }
-            if draft.repositories.count <= 1 {
-                Stepper(value: $draft.config.vm.warm, in: 0...draft.config.vm.max) {
-                    StepperLabel(
-                        title: "VMs that wait for a job", value: "\(draft.config.vm.warm)")
-                }
-            }
-        } header: {
-            Text("Jobs")
-        } footer: {
-            Text(
-                draft.repositories.count <= 1
-                    ? "A VM that waits starts a job faster, but it uses memory all the time."
-                    : "All repositories share these VMs. macOS permits at most \(Config.maxMacVMs)."
-            )
-        }
-        .onChange(of: draft.config.vm.max) {
-            draft.config.vm.warm = min(draft.config.vm.warm, draft.config.vm.max)
-        }
-    }
-
-    private var size: some View {
-        Section {
-            Stepper(
-                value: $draft.config.vm.cpus,
-                in: 1...max(draft.config.vm.cpus, ProcessInfo.processInfo.processorCount)
-            ) {
-                StepperLabel(title: "CPUs", value: "\(draft.config.vm.cpus)")
-            }
-            Stepper(
-                value: $draft.config.vm.memoryMB,
-                in: 4096...max(draft.config.vm.memoryMB, hostMemoryMB), step: 1024
-            ) {
-                StepperLabel(
-                    title: "Memory",
-                    value: "\((Double(draft.config.vm.memoryMB) / 1024).formatted()) GB")
-            }
-        } header: {
-            Text("Each VM")
-        } footer: {
-            Text(
-                "This Mac has \(ProcessInfo.processInfo.processorCount) CPUs and \(hostMemoryMB / 1024) GB of memory."
-            )
-        }
     }
 
     private var xcode: some View {
@@ -175,8 +133,129 @@ private struct MachineSettings: View {
             draft.config.vm.xcode = $0 ? "/Applications/Xcode.app" : nil
         }
     }
+}
 
-    private var hostMemoryMB: Int { Int(ProcessInfo.processInfo.physicalMemory >> 20) }
+private struct LinuxSettings: View {
+    @Environment(AppModel.self) private var model
+    @Binding var draft: SettingsDraft
+
+    var body: some View {
+        Section {
+            Toggle("Run Linux jobs", isOn: isOn)
+        } footer: {
+            if draft.config.linux == nil, let saved = model.config.linux {
+                Text(
+                    "The label \(saved.name) stays on GitHub, and its jobs wait without a runner. To delete it, run `xrunner unregister` before you save."
+                )
+            } else {
+                Text(
+                    "Each job gets an Ubuntu VM (arm64) with Docker. The first start downloads about 3 GB."
+                )
+            }
+        }
+        if let linux = unwrapped($draft.config.linux) {
+            JobsSection(
+                label: linux.name, max: linux.max, warm: linux.warm,
+                limit: Config.maxLinuxVMs, canWait: draft.repositories.count <= 1,
+                note: "The macOS VMs have their own limit.")
+            SizeSection(
+                cpus: linux.cpus, memoryMB: linux.memoryMB, minMemoryMB: 2048,
+                diskGB: linux.diskGB)
+            ImageSection(
+                image: linux.baseImage, standard: Config.Linux().baseImage,
+                needs: "an Ubuntu or Debian image")
+        }
+    }
+
+    private var isOn: Binding<Bool> {
+        Binding {
+            draft.config.linux != nil
+        } set: {
+            draft.config.linux = $0 ? model.config.linux ?? Config.Linux() : nil
+        }
+    }
+}
+
+private struct JobsSection: View {
+    @Binding var label: String
+    @Binding var max: Int
+    @Binding var warm: Int
+    let limit: Int
+    let canWait: Bool
+    let note: String
+
+    var body: some View {
+        Section {
+            TextField("Label for runs-on", text: $label)
+            Picker("VMs at the same time", selection: $max) {
+                ForEach(1...limit, id: \.self) { Text("\($0)") }
+            }
+            if canWait {
+                Stepper(value: $warm, in: 0...max) {
+                    StepperLabel(title: "VMs that wait for a job", value: "\(warm)")
+                }
+            }
+        } header: {
+            Text("Jobs")
+        } footer: {
+            Text(
+                canWait
+                    ? "A VM that waits starts a job faster, but it uses memory all the time."
+                    : "All repositories share these VMs. \(note)")
+        }
+        .onChange(of: max) { warm = min(warm, max) }
+    }
+}
+
+private struct SizeSection: View {
+    @Binding var cpus: Int
+    @Binding var memoryMB: Int
+    let minMemoryMB: Int
+    var diskGB: Binding<Int>?
+
+    var body: some View {
+        let hostCPUs = ProcessInfo.processInfo.processorCount
+        let hostMemoryMB = Int(ProcessInfo.processInfo.physicalMemory >> 20)
+        Section {
+            Stepper(value: $cpus, in: 1...max(cpus, hostCPUs)) {
+                StepperLabel(title: "CPUs", value: "\(cpus)")
+            }
+            Stepper(
+                value: $memoryMB, in: minMemoryMB...max(memoryMB, hostMemoryMB), step: 1024
+            ) {
+                StepperLabel(
+                    title: "Memory", value: "\((Double(memoryMB) / 1024).formatted()) GB")
+            }
+            if let diskGB {
+                Stepper(value: diskGB, in: Config.linuxDiskGB, step: 10) {
+                    StepperLabel(title: "Disk", value: "\(diskGB.wrappedValue) GB")
+                }
+            }
+        } header: {
+            Text("Each VM")
+        } footer: {
+            Text("This Mac has \(hostCPUs) CPUs and \(hostMemoryMB / 1024) GB of memory.")
+        }
+    }
+}
+
+private struct ImageSection: View {
+    @Binding var image: String
+    let standard: String
+    let needs: String
+
+    var body: some View {
+        Section {
+            TextField("Base image", text: $image, prompt: hint("ghcr.io/you/image:latest"))
+            if image != standard { Button("Use the Default Image") { image = standard } }
+        } header: {
+            Text("Image")
+        } footer: {
+            Text(
+                "Enter \(needs) for Tart, for example ghcr.io/you/image:latest. Save pins its current version. To update, enter the name again."
+            )
+        }
+    }
 }
 
 private struct NetworkSettings: View {
@@ -199,11 +278,25 @@ private struct AdvancedSettings: View {
     @Binding var config: Config
 
     var body: some View {
-        Section("VM Image") {
-            TextField("Base image", text: $config.vm.baseImage)
+        Section("macOS Image") {
             TextField("Bake scripts", text: optional($config.vm.bakeScripts), prompt: hint("None"))
             TextField("Runner version", text: $config.runner.version)
             TextField("Runner SHA-256", text: $config.runner.sha256)
+        }
+        if let linux = unwrapped($config.linux) {
+            Section {
+                TextField("Bake scripts", text: optional(linux.bakeScripts), prompt: hint("None"))
+                TextField("Runner SHA-256", text: linux.runnerSHA256)
+            } header: {
+                Text("Linux Image")
+            } footer: {
+                Text("Both images use the same runner version. Each system has its own SHA-256.")
+            }
+        }
+        Section {
+            Toggle("Show the VM window", isOn: $config.vm.showWindow)
+        } footer: {
+            Text("If you close the window of a VM, the VM stops and its job fails.")
         }
         Section("Timeouts") {
             TextField("Start, in seconds", value: $config.vm.bootTimeoutSeconds, format: .number)
@@ -233,6 +326,16 @@ private struct StepperLabel: View {
 
 func hint(_ text: String) -> Text {
     Text(verbatim: text).foregroundStyle(.tertiary)
+}
+
+// SwiftUI can read `Binding(_: Binding<Value?>)` again after the value is gone, and then it crashes.
+private func unwrapped<Value: Sendable>(_ value: Binding<Value?>) -> Binding<Value>? {
+    guard let last = value.wrappedValue else { return nil }
+    return Binding {
+        value.wrappedValue ?? last
+    } set: {
+        if value.wrappedValue != nil { value.wrappedValue = $0 }
+    }
 }
 
 func optional(_ value: Binding<String?>) -> Binding<String> {

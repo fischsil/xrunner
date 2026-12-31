@@ -88,10 +88,11 @@ extension AppModel {
             isBusy
                 ? Status(
                     title: jobs.count == 1 ? "Running \(jobs[0].name)" : "Running jobs",
-                    detail: "runs-on: \(config.runner.name)",
+                    detail: "runs-on: \(config.labels.joined(separator: " or "))",
                     symbol: "play.circle.fill", color: .green)
                 : Status(
-                    title: "Waiting for jobs", detail: "runs-on: \(config.runner.name)",
+                    title: "Waiting for jobs",
+                    detail: "runs-on: \(config.labels.joined(separator: " or "))",
                     symbol: "clock", color: .green, menuText: "Waiting")
         case .stopping, .stopped: stopping
         }
@@ -114,6 +115,22 @@ extension Snapshot.Phase {
         case .idle: .secondary
         case .busy: .green
         case .stopping: .orange
+        }
+    }
+}
+
+extension Guest {
+    var title: String {
+        switch self {
+        case .macOS: "macOS"
+        case .linux: "Linux"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .macOS: "desktopcomputer"
+        case .linux: "terminal"
         }
     }
 }

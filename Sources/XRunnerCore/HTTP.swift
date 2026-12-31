@@ -6,6 +6,7 @@ final class HTTP: Sendable {
     struct Reply: Sendable {
         var status: Int
         var retryAfter: Duration?
+        var challenge: String?
         var body: Data
     }
 
@@ -138,6 +139,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
         return .success(
             .init(
                 status: response.statusCode, retryAfter: seconds.map { .seconds($0) },
+                challenge: response.value(forHTTPHeaderField: "WWW-Authenticate"),
                 body: Data()))
     }
 }

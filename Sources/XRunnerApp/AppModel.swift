@@ -23,6 +23,7 @@ final class AppModel {
     private let enginePath: String
     private(set) var config = Config()
     private(set) var isConfigured = false
+    private(set) var isSaving = false
     private(set) var configProblem: String?
     private(set) var activity = Activity.none
     private(set) var snapshot = Snapshot()
@@ -87,9 +88,11 @@ final class AppModel {
 
     func revert() { draft = SettingsDraft(config) }
 
-    func save() throws {
+    func save() async throws {
+        isSaving = true
+        defer { isSaving = false }
         let (next, credentials) = try draft.merged()
-        try credentials.save(next, to: configPath)
+        try credentials.save(try await next.pinningImages(), to: configPath)
         loadConfig()
         removeUnusedTokens()
     }

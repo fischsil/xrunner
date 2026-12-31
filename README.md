@@ -132,6 +132,16 @@ Replace all placeholders in `config.json`. Keep the settings of one credential o
 Use `vm.bake_scripts` to install tools. xrunner runs each `*.sh` file of that directory in name order,
 as the guest user, when it builds the image.
 
+### Custom image
+
+You can use your own [Tart](https://tart.run) VM image. Enter its name in **Settings › macOS** or **Settings › Linux**,
+for example `ghcr.io/you/image:latest`. The app finds the current digest and saves it, so the image cannot change
+later. To update it, enter the name again. In the config file, set `base_image` to the name with its digest.
+
+- A Docker image does not work. The image must be public.
+- It needs the Tart guest agent and a user with `sudo` rights without a password. A Linux image must be
+  Ubuntu or Debian for arm64.
+
 ### Xcode
 
 The base image has no Xcode. Turn on **Copy Xcode from this Mac into the VMs** (`vm.xcode`) to put your Xcode
@@ -144,8 +154,8 @@ into the image. xrunner also accepts the Xcode license in the VM. It builds the 
 
 ### Linux
 
-Add a `linux` section to the config to run Linux jobs too. An empty section is enough: `"linux": {}`.
-The app has no settings for this yet, but it keeps the section when you save.
+Turn on **Run Linux jobs** in **Settings › Linux** to run Linux jobs too. In the config file, add a `linux`
+section. An empty section is enough: `"linux": {}`.
 
 ```yaml
 jobs:
@@ -166,7 +176,7 @@ jobs:
 - `vm.show_window`, the timeouts of `vm` and the `network` rules also apply to Linux.
 - The image build installs packages from Ubuntu. With `network.block_internet`, `network.allow` must include
   the Ubuntu servers.
-- Before you remove the section, run `xrunner unregister`. It deletes the scale sets on GitHub.
+- Before you turn Linux off, run `xrunner unregister`. It deletes the scale sets on GitHub.
 
 ### Several repositories
 
@@ -198,7 +208,7 @@ Select a job in **Overview** to see its output while it runs. The text comes in 
 only when it ends. GitHub secrets are masked, but the logs can contain other private data. The newest 20
 stay in `~/Library/Application Support/xrunner/logs` with mode 0600.
 
-To see the desktop of a VM, turn on **Show the VM window** in Settings (`vm.show_window`). It needs a
+To see the desktop of a VM, turn on **Show the VM window** in **Settings › Advanced** (`vm.show_window`). It needs a
 logged-in desktop session. You can click and type in the VM. If you close the window, the job fails.
 
 On the command line:

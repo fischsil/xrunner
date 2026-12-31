@@ -81,7 +81,7 @@ struct MenuContent: View {
                     Text(verbatim: "\(job.name) (\(job.repository))")
                 }
             } else {
-                Text(verbatim: "\(vm.phase.title): \(vm.name)")
+                Text(verbatim: "\(vm.phase.title): \(vm.name) (\(vm.guest.title))")
             }
         }
         Divider()
