@@ -82,9 +82,11 @@ final class FakeVMs: VMs {
         }
     }
 
-    func start(_ name: String, sharing directory: String?) throws -> Latch {
+    func start(_ name: String, sharing directory: String?, rosetta: Bool) throws -> Latch {
         try state.withLock {
-            $0.calls.append("start \(name)" + (directory.map { " sharing \($0)" } ?? ""))
+            $0.calls.append(
+                "start \(name)" + (directory.map { " sharing \($0)" } ?? "")
+                    + (rosetta ? " rosetta" : ""))
             return try $0.vms[name].orThrow("missing")
         }
     }

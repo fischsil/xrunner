@@ -56,13 +56,14 @@ private func ensureImage(
 
     @Test func buildsAndKeepsOneImageForEachGuest() async throws {
         let (directory, mac) = try setup()
-        var config = try Config.parse(example)
-        config.linux = Config.Linux()
+        var config = try Config.parse(withLinux)
         config.linux?.runnerSHA256 = runnerHash
         try directory.write("a.sh", "own")
         config.linux?.bakeScripts = directory.path
         let linux = try ImageSpec(config, config.pools[1])
-        #expect(linux.scripts.map(\.name) == ["Linux setup", "a.sh", "machine ID reset"])
+        #expect(
+            linux.scripts.map(\.name)
+                == ["Linux setup", "Rosetta setup", "a.sh", "machine ID reset"])
         #expect(linux.runnerURL.contains("actions-runner-linux-arm64-"))
         let vms = FakeVMs()
         let both = try await ensureImages(vms, [mac, linux], cache: directory.path)
@@ -71,6 +72,27 @@ private func ensureImage(
         #expect(vms.called("removeDownloads except \(mac.base) \(linux.base)") == 1)
         #expect(try await ensureImage(vms, mac, directory) == both[0])
         #expect(vms.names == [both[0]])
+    }
+
+    @Test func rosettaChangesTheImageAndTheBakeVM() async throws {
+        let (directory, _) = try setup()
+        var config = try Config.parse(withLinux)
+        config.linux?.runnerSHA256 = runnerHash
+        let spec = try ImageSpec(config, config.pools[1])
+        config.linux?.rosetta = false
+        let plain = try ImageSpec(config, config.pools[1])
+        #expect(plain.scripts.map(\.name) == ["Linux setup", "machine ID reset"])
+        #expect(try spec.id() != plain.id())
+        let vms = FakeVMs()
+        _ = try await ensureImage(vms, spec, directory)
+        #expect(vms.calls.contains { $0.hasPrefix("start bake-") && $0.hasSuffix(" rosetta") })
+    }
+
+    @Test func rosettaMustBeInstalled() throws {
+        try Doctor.checkRosetta(.installed)
+        #expect(
+            message { try Doctor.checkRosetta(.notInstalled) }.contains("--install-rosetta"))
+        #expect(message { try Doctor.checkRosetta(.notSupported) }.contains("not support"))
     }
 
     @Test func copiesTheRunnerInSmallParts() async throws {
@@ -167,8 +189,7 @@ private func ensureImage(
     @Test(.enabled(if: ProcessInfo.processInfo.environment["XRUNNER_DOWNLOAD"] != nil))
     func downloadsThePinnedRunners() async throws {
         let directory = try TemporaryDirectory()
-        var config = try Config.parse(example)
-        config.linux = Config.Linux()
+        var config = try Config.parse(withLinux)
         for pool in config.pools {
             let spec = try ImageSpec(config, pool)
             _ = try await fetchRunner(

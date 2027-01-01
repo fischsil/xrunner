@@ -1,4 +1,5 @@
 import Foundation
+import Virtualization
 
 enum Doctor {
     static func check(_ config: Config) async throws {
@@ -9,6 +10,19 @@ enum Doctor {
         try await tool("tart", config.tools.tart, minimum: [2, 43, 0])
         try await tool("softnet", config.tools.softnet, minimum: [0, 26, 0])
         try checkSetuid(config.tools.softnet)
+        if config.linux?.rosetta == true {
+            try checkRosetta(VZLinuxRosettaDirectoryShare.availability)
+        }
+    }
+
+    static func checkRosetta(_ availability: VZLinuxRosettaAvailability) throws {
+        try require(
+            availability != .notSupported,
+            "linux.rosetta: this Mac does not support it, set it to false")
+        try require(
+            availability == .installed,
+            "linux.rosetta: Rosetta is not installed. Set it to false, or run:\n"
+                + "softwareupdate --install-rosetta")
     }
 
     static func checkSetuid(_ path: String) throws {

@@ -13,6 +13,7 @@ struct Pool: Equatable, Sendable {
     let cpus: Int
     let memoryMB: Int
     let diskGB: Int?
+    let rosetta: Bool
     let max: Int
     let warm: Int
 }
@@ -22,13 +23,14 @@ extension Config {
         let mac = Pool(
             guest: .macOS, label: runner.name, baseImage: vm.baseImage,
             runnerSHA256: runner.sha256, bakeScripts: vm.bakeScripts, xcode: vm.xcode,
-            cpus: vm.cpus, memoryMB: vm.memoryMB, diskGB: nil, max: vm.max, warm: vm.warm)
+            cpus: vm.cpus, memoryMB: vm.memoryMB, diskGB: nil, rosetta: false,
+            max: vm.max, warm: vm.warm)
         let linux = linux.map {
             Pool(
                 guest: .linux, label: $0.name, baseImage: $0.baseImage,
                 runnerSHA256: $0.runnerSHA256, bakeScripts: $0.bakeScripts, xcode: nil,
-                cpus: $0.cpus, memoryMB: $0.memoryMB, diskGB: $0.diskGB, max: $0.max,
-                warm: $0.warm)
+                cpus: $0.cpus, memoryMB: $0.memoryMB, diskGB: $0.diskGB, rosetta: $0.rosetta,
+                max: $0.max, warm: $0.warm)
         }
         return [vm.enabled ? mac : nil, linux].compactMap(\.self)
     }

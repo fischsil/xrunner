@@ -101,7 +101,8 @@ public struct Engine: Sendable {
                     for (pool, image) in zip(config.pools, images) {
                         say("\(pool.label):")
                         try await verify(
-                            tart, image: image, boot: config.vm.bootTimeout,
+                            tart, image: image, rosetta: pool.rosetta,
+                            boot: config.vm.bootTimeout,
                             reachesInternet: !config.network.blockInternet)
                     }
                 }
@@ -145,7 +146,8 @@ public struct Engine: Sendable {
         for (pool, image) in zip(config.pools, images) {
             let members = githubs.enumerated().filter { $0.element.pool.guest == pool.guest }
             let settings = Scaler.Settings(
-                guest: pool.guest, image: image, max: pool.max, warm: pool.warm,
+                guest: pool.guest, image: image, rosetta: pool.rosetta, max: pool.max,
+                warm: pool.warm,
                 bootTimeout: config.vm.bootTimeout, idleTimeout: config.vm.idleTimeout,
                 jobTimeout: config.vm.jobTimeout,
                 allowedRepositories: config.github.allowedRepositories,

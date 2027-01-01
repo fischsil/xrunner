@@ -179,6 +179,15 @@ private struct LinuxSettings: View {
             SizeSection(
                 cpus: linux.cpus, memoryMB: linux.memoryMB, minMemoryMB: 2048,
                 diskGB: linux.diskGB)
+            Section {
+                Toggle("Use Rosetta for x86-64 programs", isOn: linux.rosetta)
+            } header: {
+                Text("x86-64")
+            } footer: {
+                Text(
+                    "Runs linux/amd64 containers much faster than QEMU. The VM stays arm64. This Mac must have Rosetta."
+                )
+            }
             ImageSection(
                 draft: $draft, image: linux.baseImage, standard: Config.Linux().baseImage,
                 needs: "an Ubuntu or Debian image")

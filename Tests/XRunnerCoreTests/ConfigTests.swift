@@ -106,6 +106,9 @@ let withLinux = example.replacingOccurrences(
     #expect(!other.needsNewImage(after: next))
     other.linux?.diskGB = 80
     #expect(other.needsNewImage(after: next))
+    other = next
+    other.linux?.rosetta = false
+    #expect(other.needsNewImage(after: next))
 }
 
 @Test func savesEverySetting() throws {
@@ -124,6 +127,7 @@ let withLinux = example.replacingOccurrences(
     linux.cpus = 2
     linux.memoryMB = 2048
     linux.diskGB = 80
+    linux.rosetta = false
     linux.max = 5
     linux.warm = 1
     config.linux = linux

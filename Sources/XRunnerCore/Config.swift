@@ -94,11 +94,12 @@ public struct Config: Codable, Equatable, Sendable {
         public var cpus = 4
         public var memoryMB = 4096
         public var diskGB = 50
+        public var rosetta = true
         public var max = 2
         public var warm = 0
 
         enum CodingKeys: String, CodingKey, CaseIterable {
-            case name, cpus, max, warm
+            case name, cpus, max, warm, rosetta
             case baseImage = "base_image"
             case runnerSHA256 = "runner_sha256"
             case bakeScripts = "bake_scripts"
@@ -294,6 +295,7 @@ extension Config.Linux {
         try c.read(.cpus, into: &cpus)
         try c.read(.memoryMB, into: &memoryMB)
         try c.read(.diskGB, into: &diskGB)
+        try c.read(.rosetta, into: &rosetta)
         try c.read(.max, into: &max)
         try c.read(.warm, into: &warm)
     }
@@ -364,7 +366,7 @@ extension Config {
                 [
                     $0.guest.rawValue, $0.baseImage, $0.bakeScripts, $0.xcode,
                     config.runner.version, $0.runnerSHA256, String($0.cpus), String($0.memoryMB),
-                    $0.diskGB.map(String.init),
+                    $0.diskGB.map(String.init), String($0.rosetta),
                 ]
             }
         }

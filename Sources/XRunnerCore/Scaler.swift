@@ -19,6 +19,7 @@ actor Scaler {
     struct Settings: Sendable {
         var guest: Guest
         var image: String
+        var rosetta: Bool
         var max: Int
         var warm: Int
         var bootTimeout: Duration
@@ -330,7 +331,7 @@ actor Scaler {
         -> (JITRunner, Latch)
     {
         try await vms.clone(settings.image, to: name)
-        let exited = try vms.start(name)
+        let exited = try vms.start(name, rosetta: settings.rosetta)
         let runner = try await unless(exited, "the VM exited") {
             try await withLimit(self.settings.bootTimeout, "boot timeout", time: self.time) {
                 try await self.vms.waitReady(name)

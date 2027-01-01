@@ -89,7 +89,7 @@ func failure(_ body: () async throws -> some Any) async -> String {
     @Test func runsIsolatedAndDestroys() async throws {
         let rig = try TartRig()
         try await rig.tart.clone("base", to: "xr-1")
-        let exited = try rig.tart.start("xr-1")
+        let exited = try rig.tart.start("xr-1", rosetta: false)
         try await eventually { (try? rig.directory.read("pid")) != nil }
         try await rig.tart.destroy("xr-1")
         #expect(exited.isFired)
@@ -101,7 +101,7 @@ func failure(_ body: () async throws -> some Any) async -> String {
             #expect(run.contains(flag))
         }
         #expect(run.contains("--net-softnet-block=in 0.0.0.0/0,out @host"))
-        #expect(!run.contains("--dir"))
+        #expect(!run.contains("--dir") && !run.contains("--rosetta"))
     }
 
     @Test func givesTheRegistryLoginOnlyToTheDownload() async throws {
@@ -147,19 +147,19 @@ func failure(_ body: () async throws -> some Any) async -> String {
     @Test func showsTheWindowAndSharesOnlyOnRequest() async throws {
         let rig = try TartRig(showWindow: true)
         try await rig.tart.clone("base", to: "xr-1")
-        _ = try rig.tart.start("xr-1", sharing: "/a b")
+        _ = try rig.tart.start("xr-1", sharing: "/a b", rosetta: true)
         try await eventually { (try? rig.directory.read("pid")) != nil }
         try await rig.tart.destroy("xr-1")
         let argv = try rig.directory.read("argv")
         #expect(!argv.contains("--no-graphics") && argv.contains("--no-clipboard"))
-        #expect(argv.contains("--dir=xrunner:/a b:ro"))
+        #expect(argv.contains("--dir=xrunner:/a b:ro --rosetta=rosetta "))
     }
 
     @Test func killsAVMThatIgnoresStop() async throws {
         let rig = try TartRig()
         try rig.directory.write("ignore-stop", "")
         try await rig.tart.clone("base", to: "xr-1")
-        let exited = try rig.tart.start("xr-1")
+        let exited = try rig.tart.start("xr-1", rosetta: false)
         try await rig.tart.destroy("xr-1")
         #expect(exited.isFired)
     }

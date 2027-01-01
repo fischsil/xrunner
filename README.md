@@ -21,6 +21,8 @@ Get the `.dmg` file from the latest release. You need macOS 26 or later, and [Ta
 - **Clean:** one VM for one job. Nothing stays for the next job.
 - **Isolated:** a job cannot reach your Mac or your private network. See [Security design](#security-design).
 - **macOS and Linux:** run both on one Mac, or only one of them. The Linux VMs have Docker. See [Linux](#linux).
+- **x86-64:** the Linux VMs are arm64, and they also run x86-64 programs and `linux/amd64` containers.
+  See [x86-64](#x86-64).
 - **Xcode:** copy the Xcode of your Mac into the macOS VMs with one switch.
 - **Your own images:** use a public or private [Tart](https://tart.run) image. See [Custom image](#custom-image).
 - **Several repositories:** use one organization, or list the repositories of a personal account.
@@ -55,12 +57,12 @@ jobs:
 | Risk | Control |
 |:---|:---|
 | A job attacks the host or the LAN | [Softnet](https://github.com/openai/softnet) blocks the host, private networks and all inbound traffic. Only DNS on the host stays open. xrunner does not start without Softnet. |
-| A job reads host files | No shared directories, clipboard, audio or USB. Only the image build can read one folder: the packed Xcode, if you use `vm.xcode`. |
+| A job reads host files | No shared directories, clipboard, audio or USB, with two exceptions. The image build can read the packed Xcode, if you use `vm.xcode`. Linux VMs can read the Rosetta program of macOS, unless you turn off `linux.rosetta`. |
 | A job leaves data for the next job | One VM for one job. The host destroys the VM and confirms that it is gone before it uses the slot again. |
 | The runner credential leaks | It goes to the guest through standard input. It is never in arguments, files or logs on the host. |
 | The GitHub key leaks | A GitHub App or a fine-grained token. Classic tokens are refused. The app keeps the key or token in your login keychain. A file must have mode 0600. |
 | The token of a private registry leaks | Only the image download gets it, never a VM. It is in the login keychain, or in a file with mode 0600. |
-| An image or a download changes | The base images and the runner archives are pinned by SHA-256. The Docker packages for Linux are not pinned, they come signed from Ubuntu. |
+| An image or a download changes | The base images and the runner archives are pinned by SHA-256. The packages for Linux, for example Docker, are not pinned. They come signed from Ubuntu. |
 | The wrong repository uses the Mac | An organization needs an explicit runner group. `allowed_repositories` adds a second check. |
 | A guest floods the host log | Output is cleaned and limited, also the job logs. |
 | A job hangs | Boot, idle and job timeouts. |
@@ -91,6 +93,12 @@ sudo chown root:wheel "$softnet" && sudo chmod 4755 "$softnet"
 ```
 
 Do the `sudo` step again after each Softnet update.
+
+For Linux jobs, also install Rosetta, or turn it off in the settings. See [x86-64](#x86-64).
+
+```bash
+softwareupdate --install-rosetta
+```
 
 Then download the `.dmg` file from the [latest release](https://github.com/fischsil/xrunner/releases/latest),
 open it and move XRunner to Applications. You can also build the app, for this Mac only. This needs Xcode 26.6 or later:
@@ -189,16 +197,39 @@ start then deletes the macOS image, which is large to download again.
 | `name` | `linux-vm` | The label for `runs-on`. It must differ from `runner.name`. |
 | `max`, `warm` | 2, 0 | Separate from `vm.max`. The Apple limit of 2 VMs is only for macOS. |
 | `cpus`, `memory_mb`, `disk_gb` | 4, 4096, 50 | For each VM. The disk uses only the space that has data. |
+| `rosetta` | `true` | Runs x86-64 programs with Rosetta. See [x86-64](#x86-64). |
 | `bake_scripts` | none | Same as `vm.bake_scripts`, for the Linux image. |
 | `base_image`, `runner_sha256` | Ubuntu 24.04 | If you change `runner.version`, also change `runner_sha256`. |
 
 - The VMs are arm64. The image has Docker with Buildx and Compose, so service containers and job containers work.
 - The VMs have no desktop. Run browser tests headless, or install tools with a bake script.
-- Containers for `linux/amd64` run in an emulator, which is much slower.
+- The image also has `unzip` and the x86-64 glibc, so x86-64 programs can run outside a container.
 - `vm.show_window`, the timeouts of `vm` and the `network` rules also apply to Linux.
 - The image build installs packages from Ubuntu. With `network.block_internet`, `network.allow` must include
-  the Ubuntu servers.
+  the IP addresses of `ports.ubuntu.com` and `archive.ubuntu.com`.
 - Before you turn Linux or macOS off, run `xrunner unregister`. It deletes the scale sets on GitHub.
+
+#### x86-64
+
+An Apple silicon Mac cannot start an x86-64 VM. The arm64 VM runs x86-64 programs and `linux/amd64` containers with
+Rosetta instead. To use QEMU, which is much slower, turn off **Use Rosetta for x86-64 programs** in
+**Settings › Linux** (`"rosetta": false`).
+
+```yaml
+jobs:
+  build:
+    runs-on: linux-vm
+    container:
+      image: ubuntu:24.04
+      options: --platform linux/amd64
+```
+
+- The Mac must have Rosetta: `softwareupdate --install-rosetta`. Without it, xrunner does not start until you turn
+  the setting off.
+- The runner and the kernel stay arm64, so actions such as `setup-node` install arm64 tools.
+- An x86-64 program that needs more libraries than glibc can get them from Ubuntu, for example
+  `sudo apt-get install libstdc++6:amd64`.
+- Some programs do not work with Rosetta or QEMU, for example because they need a special CPU instruction.
 
 ### Several repositories
 

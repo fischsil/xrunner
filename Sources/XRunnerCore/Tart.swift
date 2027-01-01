@@ -11,6 +11,7 @@ enum Input: Sendable {
 }
 
 let sharedName = "xrunner"
+let rosettaTag = "rosetta"
 
 private let launcher = #"""
     if [ "$(uname)" = Darwin ]; then exec /bin/zsh -lc "$@"; else exec /bin/bash -lc "$@"; fi
@@ -21,7 +22,7 @@ protocol VMs: Sendable {
     func clone(_ source: String, to name: String) async throws
     func resize(_ name: String, cpus: Int, memoryMB: Int, diskGB: Int?) async throws
     func rename(_ name: String, to newName: String) async throws
-    func start(_ name: String, sharing directory: String?) throws -> Latch
+    func start(_ name: String, sharing directory: String?, rosetta: Bool) throws -> Latch
     func waitReady(_ name: String) async throws
     func execute(_ name: String, _ script: String, _ arguments: [String], _ input: Input)
         async throws -> String
@@ -32,7 +33,9 @@ protocol VMs: Sendable {
 }
 
 extension VMs {
-    func start(_ name: String) throws -> Latch { try start(name, sharing: nil) }
+    func start(_ name: String, rosetta: Bool) throws -> Latch {
+        try start(name, sharing: nil, rosetta: rosetta)
+    }
 }
 
 final class Tart: VMs {
@@ -150,11 +153,12 @@ final class Tart: VMs {
         try await run("rename", name, newName)
     }
 
-    func start(_ name: String, sharing directory: String?) throws -> Latch {
+    func start(_ name: String, sharing directory: String?, rosetta: Bool) throws -> Latch {
         let options =
             (showWindow ? [] : ["--no-graphics"])
             + ["--no-audio", "--no-clipboard", "--no-usb-accessories"]
             + (directory.map { ["--dir=\(sharedName):\($0):ro"] } ?? [])
+            + (rosetta ? ["--rosetta=\(rosettaTag)"] : [])
         let arguments =
             ["run"] + options
             + softnetArguments(network, host: try hostAddresses()) + [name]

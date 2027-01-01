@@ -20,12 +20,14 @@ private let connect = #"""
     if nc -z $connect_limit -w 3 "$1" "$2" 2> /dev/null; then echo open; else echo blocked; fi
     """#
 
-func verify(_ vms: some VMs, image: String, boot: Duration, reachesInternet: Bool) async throws {
+func verify(
+    _ vms: some VMs, image: String, rosetta: Bool, boot: Duration, reachesInternet: Bool
+) async throws {
     let vm = verifyPrefix + String(getpid())
     let result: Result<Void, any Error>
     do {
         try await vms.clone(image, to: vm)
-        let exited = try vms.start(vm)
+        let exited = try vms.start(vm, rosetta: rosetta)
         try await unless(exited, "the VM exited") {
             try await runChecks(vms, vm, boot, reachesInternet)
         }

@@ -60,14 +60,52 @@ private let setUpLinux = ImageSpec.Script(
           apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
         root dpkg --configure -a
         echo 'DPkg::Lock::Timeout "300";' | root tee /etc/apt/apt.conf.d/90xrunner
+        if ! dpkg --print-foreign-architectures | grep -qx amd64; then
+          root dpkg --add-architecture amd64
+          if grep -rqs 'ports\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d; then
+            root find /etc/apt/sources.list /etc/apt/sources.list.d -type f -exec sed -i -E \
+              -e '/^URIs:.*ports\.ubuntu\.com/a Architectures: arm64' \
+              -e 's/^(deb(-src)?) +(http[^ ]*ports\.ubuntu\.com)/\1 [arch=arm64] \3/' {} +
+            . /etc/os-release
+            root tee /etc/apt/sources.list.d/xrunner-amd64.sources <<EOF
+        Types: deb
+        URIs: http://archive.ubuntu.com/ubuntu
+        Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security
+        Components: main restricted universe multiverse
+        Architectures: amd64
+        Targets: Packages
+        Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+        EOF
+          fi
+        fi
         root "$HOME/actions-runner/bin/installdependencies.sh"
         root apt-get install -y docker.io docker-buildx docker-compose-v2 \
-          qemu-user-static binfmt-support
+          qemu-user-static binfmt-support unzip libc6:amd64
         root apt-get clean
         root usermod -aG docker "$(id -un)"
         id -nG "$(id -un)" | grep -qw docker
         systemctl is-enabled docker
-        test -e /proc/sys/fs/binfmt_misc/qemu-x86_64
+        /lib64/ld-linux-x86-64.so.2 --version
+        """#)
+
+// The file in /etc/binfmt.d replaces the QEMU file with the same name.
+private let setUpRosetta = ImageSpec.Script(
+    name: "Rosetta setup",
+    content: #"""
+        set -e
+        folder=/media/rosetta
+        options=ro,nofail,x-systemd.before=systemd-binfmt.service
+        sudo -n mkdir -p "$folder"
+        echo "\#(rosettaTag) $folder virtiofs $options 0 0" | sudo -n tee -a /etc/fstab
+        magic='\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00'
+        mask='\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
+        printf '%s\n' ":qemu-x86_64:M::$magic:$mask:$folder/rosetta:OCF" \
+          | sudo -n tee /etc/binfmt.d/qemu-x86_64.conf
+        sudo -n systemctl daemon-reload
+        sudo -n mount "$folder"
+        sudo -n systemctl restart systemd-binfmt
+        grep -qx "interpreter $folder/rosetta" /proc/sys/fs/binfmt_misc/qemu-x86_64
+        /lib64/ld-linux-x86-64.so.2 --version
         """#)
 
 // Clones with the same machine ID can get the same address from DHCP.
@@ -106,6 +144,7 @@ struct ImageSpec: Encodable, Sendable {
     let memoryMB: Int
     let diskGB: Int?
     let guest: Guest
+    let rosetta: Bool
     let bootTimeout: Duration
 
     enum CodingKeys: CodingKey {
@@ -117,12 +156,14 @@ struct ImageSpec: Encodable, Sendable {
         runnerVersion = config.runner.version
         runnerSHA256 = pool.runnerSHA256
         let own = try pool.bakeScripts.map(loadScripts) ?? []
-        scripts = pool.guest == .linux ? [setUpLinux] + own + [resetMachineID] : own
+        let setUp = pool.rosetta ? [setUpLinux, setUpRosetta] : [setUpLinux]
+        scripts = pool.guest == .linux ? setUp + own + [resetMachineID] : own
         xcode = try pool.xcode.map(Xcode.init)
         cpus = pool.cpus
         memoryMB = pool.memoryMB
         diskGB = pool.diskGB
         guest = pool.guest
+        rosetta = pool.rosetta
         bootTimeout = config.vm.bootTimeout
     }
 
@@ -233,7 +274,8 @@ private func bake(
         if let xcode = spec.xcode { group.addTask { try await pack(xcode, into: share) } }
         try await group.waitForAll()
     }
-    let exited = try vms.start(vm, sharing: spec.xcode == nil ? nil : share)
+    let exited = try vms.start(
+        vm, sharing: spec.xcode == nil ? nil : share, rosetta: spec.rosetta)
     try await unless(exited, "the VM exited during the bake") {
         try await withLimit(spec.bootTimeout, "boot timeout") { try await vms.waitReady(vm) }
         Log.info("installing runner version=\(spec.runnerVersion)")

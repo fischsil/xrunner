@@ -17,7 +17,8 @@ private struct Rig {
         state = try TemporaryDirectory()
         try SecureFile.privateDirectory(state.file("logs"))
         let settings = Scaler.Settings(
-            guest: .macOS, image: "image-1", max: max, warm: warm, bootTimeout: .seconds(300),
+            guest: .macOS, image: "image-1", rosetta: false, max: max, warm: warm,
+            bootTimeout: .seconds(300),
             idleTimeout: .seconds(3600), jobTimeout: .seconds(7200),
             allowedRepositories: ["org/app"], origin: "https://github.com",
             state: state.path)
@@ -314,7 +315,8 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
         let rig = try Rig(1)
         let history = JobHistory(in: rig.state.path)
         let settings = Scaler.Settings(
-            guest: .linux, image: "image-2", max: 2, warm: 0, bootTimeout: .seconds(300),
+            guest: .linux, image: "image-2", rosetta: true, max: 2, warm: 0,
+            bootTimeout: .seconds(300),
             idleTimeout: .seconds(3600), jobTimeout: .seconds(7200), allowedRepositories: [],
             origin: "https://github.com", state: rig.state.path)
         let linux = Scaler(
@@ -327,6 +329,7 @@ private func job(_ runner: String = "", _ repository: String = "app") -> Job {
             rig.monitor.snapshot.vms.map(\.phase) == [.idle, .idle, .idle]
         }
         #expect(rig.monitor.snapshot.vms.map(\.guest) == [.macOS, .linux, .linux])
+        #expect(rig.vms.calls.count { $0.hasPrefix("start") && $0.hasSuffix(" rosetta") } == 2)
         #expect(rig.vms.called("clone image-1") == 1 && rig.vms.called("clone image-2") == 2)
         try await linux.shutdown(limit: .seconds(10))
         #expect(rig.monitor.snapshot.vms.map(\.guest) == [.macOS])

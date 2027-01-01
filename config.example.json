@@ -41,6 +41,8 @@
   //   "cpus": 4,
   //   "memory_mb": 4096,
   //   "disk_gb": 50,
+  //   // Rosetta runs x86-64 programs and linux/amd64 containers. Set it to false to use QEMU, which is slower.
+  //   "rosetta": true,
   //   "max": 2
   // },
   // The login for a private base image. The token file must have mode 0600.
