@@ -185,7 +185,7 @@ private struct LinuxSettings: View {
                 Text("x86-64")
             } footer: {
                 Text(
-                    "Runs linux/amd64 containers much faster than QEMU. The VM stays arm64. This Mac must have Rosetta."
+                    "Runs x86-64 programs next to arm64 programs, directly in the VM or in linux/amd64 containers. Much faster than QEMU. This Mac must have Rosetta."
                 )
             }
             ImageSection(
